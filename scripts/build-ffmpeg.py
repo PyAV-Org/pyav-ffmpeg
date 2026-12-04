@@ -5,6 +5,7 @@ import hashlib
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -13,6 +14,45 @@ from cibuildpkg import Builder, Package, fetch, log_group, run
 from pkg import *
 
 plat = platform.system()
+
+
+def pe_imports(path: str) -> list[str]:
+    """Return the names of the DLLs that a PE file (a .dll or .exe) imports."""
+    with open(path, "rb") as f:
+        data = f.read()
+
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe : pe + 4] != b"PE\0\0":
+        raise ValueError(f"{path} is not a PE file")
+    num_sections, _, _, _, opt_size = struct.unpack_from("<HIIIH", data, pe + 6)
+    opt = pe + 24
+    # The data directories start at 96 in PE32 and 112 in PE32+. Entry 1 is
+    # the import table.
+    dirs = opt + (112 if struct.unpack_from("<H", data, opt)[0] == 0x20B else 96)
+    import_rva = struct.unpack_from("<I", data, dirs + 8)[0]
+    sections = [
+        struct.unpack_from("<8xIIII", data, opt + opt_size + 40 * i)
+        for i in range(num_sections)
+    ]
+
+    def offset(rva: int) -> int:
+        for virtual_size, start, raw_size, raw in sections:
+            if start <= rva < start + max(virtual_size, raw_size):
+                return rva - start + raw
+        raise ValueError(f"{path}: RVA {rva:#x} is in no section")
+
+    names = []
+    if import_rva == 0:
+        return names
+    entry = offset(import_rva)
+    while True:
+        name_rva = struct.unpack_from("<I", data, entry + 12)[0]
+        if name_rva == 0:
+            break
+        start = offset(name_rva)
+        names.append(data[start : data.index(b"\0", start)].decode())
+        entry += 20
+    return names
 
 
 def make_archive_deterministic(path: str) -> None:
@@ -347,7 +387,9 @@ def main():
                     os.path.join(dest_dir, "lib"),
                 )
 
-        # copy some libraries provided by mingw
+        # Copy the MinGW DLLs that the built DLLs load, and the ones those load.
+        # Reading the imports keeps up with renames like MSYS2's zlib1.dll ->
+        # libz-1.dll. An import found in neither directory is a Windows DLL.
         is_arm64 = machine in {"arm64", "aarch64"}
         compiler = "clang" if is_arm64 else "gcc"
         mingw_bindir = os.path.dirname(
@@ -356,25 +398,23 @@ def main():
             .splitlines()[0]
             .strip()
         )
-        if is_arm64:
-            # CLANGARM64 uses clang/libc++ instead of gcc/libstdc++
-            dll_names = (
-                "libc++.dll",
-                "libiconv-2.dll",
-                "libunwind.dll",
-                "libwinpthread-1.dll",
-                "zlib1.dll",
-            )
-        else:
-            dll_names = (
-                "libgcc_s_seh-1.dll",
-                "libiconv-2.dll",
-                "libstdc++-6.dll",
-                "libwinpthread-1.dll",
-                "zlib1.dll",
-            )
-        for name in dll_names:
-            shutil.copy(os.path.join(mingw_bindir, name), os.path.join(dest_dir, "bin"))
+        bin_dir = os.path.join(dest_dir, "bin")
+        mingw_dlls = {name.lower(): name for name in os.listdir(mingw_bindir)}
+        shipped = {name.lower() for name in os.listdir(bin_dir)}
+        todo = [
+            os.path.join(bin_dir, name)
+            for name in os.listdir(bin_dir)
+            if name.lower().endswith(".dll")
+        ]
+        while todo:
+            for name in pe_imports(todo.pop()):
+                key = name.lower()
+                if key in shipped or key not in mingw_dlls:
+                    continue
+                shipped.add(key)
+                src = os.path.join(mingw_bindir, mingw_dlls[key])
+                print(f"Copying {src}")
+                todo.append(shutil.copy(src, bin_dir))
 
     # find libraries. Strip the real files, never the symlinks: llvm-strip
     # (used by the cross builds) replaces a symlink with a stripped copy and
