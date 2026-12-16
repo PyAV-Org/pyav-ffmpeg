@@ -21,7 +21,7 @@ Currently FFmpeg 9.1 is built with the following packages enabled for all platfo
 - webp 1.6.0
 - libvmaf 3.2.1
 - x264 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee (except armv7l)
-- x265 4.3
+- x265 4.4
 - freetype 2.15.0
 - fribidi 1.0.18
 - harfbuzz 15.2.0
