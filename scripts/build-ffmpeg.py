@@ -282,6 +282,9 @@ def main():
             [
                 "--enable-videotoolbox",
                 "--enable-audiotoolbox",
+                # AppKit is only for the coreimage filters, and loading it
+                # adds about 8 MB to every process that loads libavfilter.
+                "--disable-appkit",
                 "--extra-ldflags=-Wl,-ld_classic",
             ]
         )
