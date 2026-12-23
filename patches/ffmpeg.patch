@@ -82,3 +82,2244 @@ diff --git a/libavcodec/riscv/h264_intrapred_rvv.S b/libavcodec/riscv/h264_intra
          vadd.vx v\n, v24, a5
          add a5, a5, t2
          .endr
+diff --git a/libavcodec/agm.c b/libavcodec/agm.c
+index 5d27d17274..e6c3b76c89 100644
+--- a/libavcodec/agm.c
++++ b/libavcodec/agm.c
+@@ -1239,6 +1239,7 @@ static av_cold int decode_init(AVCodecContext *avctx)
+     }
+ 
+     avctx->idct_algo = FF_IDCT_SIMPLE;
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&s->idsp, avctx);
+     ff_permute_scantable(s->permutated_scantable, ff_zigzag_direct,
+                          s->idsp.idct_permutation);
+diff --git a/libavcodec/aic.c b/libavcodec/aic.c
+index e12d689c47..38b4440b6e 100644
+--- a/libavcodec/aic.c
++++ b/libavcodec/aic.c
+@@ -447,6 +447,7 @@ static av_cold int aic_decode_init(AVCodecContext *avctx)
+ 
+     avctx->pix_fmt = AV_PIX_FMT_YUV420P;
+ 
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&ctx->idsp, avctx);
+ 
+     for (i = 0; i < 64; i++)
+diff --git a/libavcodec/alac.c b/libavcodec/alac.c
+index f91288e97c..88837717ef 100644
+--- a/libavcodec/alac.c
++++ b/libavcodec/alac.c
+@@ -578,6 +578,10 @@ static av_cold int alac_decode_init(AVCodecContext * avctx)
+     }
+     avctx->bits_per_raw_sample = alac->sample_size;
+     avctx->sample_rate         = alac->sample_rate;
++    if (alac->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate %d\n", alac->sample_rate);
++        return AVERROR_INVALIDDATA;
++    }
+ 
+     if (alac->channels < 1) {
+         av_log(avctx, AV_LOG_WARNING, "Invalid channel count\n");
+diff --git a/libavcodec/alsdec.c b/libavcodec/alsdec.c
+index 5378d01d43..c9c45d369f 100644
+--- a/libavcodec/alsdec.c
++++ b/libavcodec/alsdec.c
+@@ -1628,7 +1628,9 @@ static int read_diff_float_data(ALSDecContext *ctx, unsigned int ra_frame) {
+ 
+                 sign = pcm_sf.sign;
+                 e = pcm_sf.exp;
+-                mantissa = (pcm_sf.mant | 0x800000) + raw_mantissa[c][i];
++                mantissa = pcm_sf.mant | 0x800000;
++                if (highest_byte)
++                    mantissa += raw_mantissa[c][i];
+ 
+                 while(mantissa >= 0x1000000) {
+                     e++;
+@@ -1640,7 +1642,7 @@ static int read_diff_float_data(ALSDecContext *ctx, unsigned int ra_frame) {
+ 
+                 tmp_32 = (sign << 31) | ((e + EXP_BIAS) << 23) | (mantissa);
+                 ctx->raw_samples[c][i] = tmp_32;
+-            } else {
++            } else if (partA_flag) {
+                 ctx->raw_samples[c][i] = raw_mantissa[c][i];
+             }
+         }
+diff --git a/libavcodec/bmvaudio.c b/libavcodec/bmvaudio.c
+index fc211732bb..70b81a0b59 100644
+--- a/libavcodec/bmvaudio.c
++++ b/libavcodec/bmvaudio.c
+@@ -35,6 +35,8 @@ static av_cold int bmv_aud_decode_init(AVCodecContext *avctx)
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_S16;
++    if (!avctx->sample_rate)
++        avctx->sample_rate = 22050;
+ 
+     return 0;
+ }
+diff --git a/libavcodec/bsf.h b/libavcodec/bsf.h
+index 9bde9a41b8..407927f988 100644
+--- a/libavcodec/bsf.h
++++ b/libavcodec/bsf.h
+@@ -567,7 +567,7 @@ int av_bsf_graph_config(AVBitStreamFilterGraph *graphctx, void *log_ctx);
+  * Get the index of the source filter in the filtergraph that reported needing
+  * input more urgently.
+  *
+- * @return the index value of a source filter in the filtergraph, or AVERROR(EOF)
++ * @return the index value of a source filter in the filtergraph, or AVERROR_EOF
+  *         if no source is accepting more packets.
+  */
+ int av_bsf_graph_source_needs_input(const AVBitStreamFilterGraph *graph);
+@@ -624,7 +624,7 @@ int av_bsf_source_parameters_set(AVBitStreamFilterContext *ctx, const AVCodecPar
+  *
+  * @param buffer_src  pointer to a source filter context
+  * @param packet      a packet, or NULL to mark EOF
+- * @param flags       a combination of AV_BSF_FLAG_*
++ * @param flags       a combination of AV_BSF_SOURCE_FLAG_*
+  * @return            >= 0 in case of success, a negative AVERROR code
+  *                    in case of failure
+  */
+@@ -633,7 +633,7 @@ int av_bsf_source_add_packet(AVBitStreamFilterContext *ctx, AVPacket *pkt, int f
+ 
+ /**
+  * Returns 0 or a negative AVERROR code. Currently, this will only ever
+- * return AVERROR(EOF), to indicate that the buffer source has been closed,
++ * return AVERROR_EOF, to indicate that the buffer source has been closed,
+  * either as a result of av_bsf_source_close(), or because the downstream
+  * filter is no longer accepting new data.
+  */
+diff --git a/libavcodec/bsf/source.c b/libavcodec/bsf/source.c
+index cbc8c138b8..2065cc92e6 100644
+--- a/libavcodec/bsf/source.c
++++ b/libavcodec/bsf/source.c
+@@ -131,7 +131,7 @@ int av_bsf_source_get_status(AVBitStreamFilterContext *ctx)
+     if (!s->eof && ff_bsf_outlink_get_status(ctx->outputs[0]))
+         s->eof = 1;
+ 
+-    return s->eof ? AVERROR(EOF) : 0;
++    return s->eof ? AVERROR_EOF : 0;
+ }
+ 
+ static av_cold int preinit(AVBitStreamFilterContext *ctx)
+diff --git a/libavcodec/bsfgraph.c b/libavcodec/bsfgraph.c
+index 850b1a8456..a06d73d43e 100644
+--- a/libavcodec/bsfgraph.c
++++ b/libavcodec/bsfgraph.c
+@@ -384,13 +384,13 @@ int av_bsf_graph_source_needs_input(const AVBitStreamFilterGraph *graph)
+ {
+     const FFBitStreamFilterGraph *graphi = cffbsffiltergraph(graph);
+     int nb_requests, nb_requests_max = -1;
+-    int best_input = AVERROR(EOF);
++    int best_input = AVERROR_EOF;
+ 
+     for (int i = 0; i < graphi->source_links_count; i++) {
+         const BitStreamFilterLinkInternal *sourcei = graphi->source_links[i];
+         const AVBitStreamFilterLink *source = &sourcei->l;
+ 
+-        if (av_bsf_source_get_status(source->src) == AVERROR(EOF))
++        if (av_bsf_source_get_status(source->src) == AVERROR_EOF)
+             continue;
+ 
+         nb_requests = ff_bsf_source_get_nb_failed_requests(source->src);
+diff --git a/libavcodec/cbs_h264.c b/libavcodec/cbs_h264.c
+index 8b5a7c71fa..f009e21f53 100644
+--- a/libavcodec/cbs_h264.c
++++ b/libavcodec/cbs_h264.c
+@@ -259,6 +259,7 @@ static int cbs_h264_split_fragment(CodedBitstreamContext *ctx,
+     int err;
+ 
+     av_assert0(frag->data && frag->nb_units == 0);
++    h2645->nb_sei_messages = 0;
+     if (frag->data_size == 0)
+         return 0;
+ 
+diff --git a/libavcodec/cbs_h2645.h b/libavcodec/cbs_h2645.h
+index 4b11845644..42fe368522 100644
+--- a/libavcodec/cbs_h2645.h
++++ b/libavcodec/cbs_h2645.h
+@@ -31,6 +31,8 @@ typedef struct CodedBitstreamH2645Context {
+     int nal_length_size;
+     // Packet reader.
+     H2645Packet read_packet;
++    // Number of SEI messages read from the current fragment.
++    int nb_sei_messages;
+ } CodedBitstreamH2645Context;
+ 
+ struct GetBitContext;
+diff --git a/libavcodec/cbs_h265.c b/libavcodec/cbs_h265.c
+index 5d6718dfa1..578ba6da50 100644
+--- a/libavcodec/cbs_h265.c
++++ b/libavcodec/cbs_h265.c
+@@ -269,6 +269,7 @@ static int cbs_h265_split_fragment(CodedBitstreamContext *ctx,
+     int err;
+ 
+     av_assert0(frag->data && frag->nb_units == 0);
++    h2645->nb_sei_messages = 0;
+     if (frag->data_size == 0)
+         return 0;
+ 
+diff --git a/libavcodec/cbs_h266.c b/libavcodec/cbs_h266.c
+index f0782c814b..bf2bb5150b 100644
+--- a/libavcodec/cbs_h266.c
++++ b/libavcodec/cbs_h266.c
+@@ -260,6 +260,7 @@ static int cbs_h266_split_fragment(CodedBitstreamContext *ctx,
+     int err;
+ 
+     av_assert0(frag->data && frag->nb_units == 0);
++    h2645->nb_sei_messages = 0;
+     if (frag->data_size == 0)
+         return 0;
+ 
+@@ -731,6 +732,7 @@ static av_cold void cbs_h266_flush(CodedBitstreamContext *ctx)
+     for (int i = 0; i < FF_ARRAY_ELEMS(h266->pps); i++)
+         av_refstruct_unref(&h266->pps[i]);
+     av_refstruct_unref(&h266->ph_ref);
++    h266->ph = NULL;
+ }
+ 
+ static av_cold void cbs_h266_close(CodedBitstreamContext *ctx)
+diff --git a/libavcodec/cbs_h266.h b/libavcodec/cbs_h266.h
+index 4833048479..f0fd59f222 100644
+--- a/libavcodec/cbs_h266.h
++++ b/libavcodec/cbs_h266.h
+@@ -510,10 +510,10 @@ typedef struct H266RawPPS {
+     uint16_t pps_conf_win_bottom_offset;
+ 
+     uint8_t  pps_scaling_window_explicit_signalling_flag;
+-    int16_t  pps_scaling_win_left_offset;
+-    int16_t  pps_scaling_win_right_offset;
+-    int16_t  pps_scaling_win_top_offset;
+-    int16_t  pps_scaling_win_bottom_offset;
++    int32_t  pps_scaling_win_left_offset;
++    int32_t  pps_scaling_win_right_offset;
++    int32_t  pps_scaling_win_top_offset;
++    int32_t  pps_scaling_win_bottom_offset;
+ 
+     uint8_t  pps_output_flag_present_flag;
+     uint8_t  pps_no_pic_partition_flag;
+diff --git a/libavcodec/cbs_h266_syntax_template.c b/libavcodec/cbs_h266_syntax_template.c
+index 99c35873a8..0415d856a0 100644
+--- a/libavcodec/cbs_h266_syntax_template.c
++++ b/libavcodec/cbs_h266_syntax_template.c
+@@ -1828,6 +1828,15 @@ static int FUNC(pps) (CodedBitstreamContext *ctx, RWContext *rw,
+         se(pps_scaling_win_bottom_offset,
+            -current->pps_pic_height_in_luma_samples * 15 / sub_height_c,
+            current->pps_pic_height_in_luma_samples / sub_height_c);
++        if (sub_width_c *
++            (current->pps_scaling_win_left_offset +
++             current->pps_scaling_win_right_offset) >=
++            current->pps_pic_width_in_luma_samples ||
++            sub_height_c *
++            (current->pps_scaling_win_top_offset +
++             current->pps_scaling_win_bottom_offset) >=
++            current->pps_pic_height_in_luma_samples)
++            return AVERROR_INVALIDDATA;
+     } else {
+         infer(pps_scaling_win_left_offset, current->pps_conf_win_left_offset);
+         infer(pps_scaling_win_right_offset, current->pps_conf_win_right_offset);
+@@ -2310,6 +2319,12 @@ static int FUNC(pps) (CodedBitstreamContext *ctx, RWContext *rw,
+         CHECK(FUNC(extension_data) (ctx, rw, &current->extension_data));
+ 
+     CHECK(FUNC(rbsp_trailing_bits) (ctx, rw));
++
++    if (h266->ph &&
++        h266->ph->ph_pic_parameter_set_id == current->pps_pic_parameter_set_id) {
++        av_refstruct_unref(&h266->ph_ref);
++        h266->ph = NULL;
++    }
+     return 0;
+ }
+ 
+diff --git a/libavcodec/cbs_lcevc_syntax_template.c b/libavcodec/cbs_lcevc_syntax_template.c
+index cfc7a5c0da..1c7aeb63dd 100644
+--- a/libavcodec/cbs_lcevc_syntax_template.c
++++ b/libavcodec/cbs_lcevc_syntax_template.c
+@@ -288,20 +288,21 @@ LCEVC_BLOCK_FUNC(encoded_data, (CodedBitstreamContext *ctx, RWContext *rw,
+     CHECK(FUNC(byte_alignment)(ctx, rw));
+ 
+ #ifdef READ
+-    if (!ff_cbs_h2645_read_more_rbsp_data(rw))
+-        return AVERROR_INVALIDDATA;
+-
+     int pos = get_bits_count(rw) - start;
+     int len = state->payload_size;
+ 
++    // The process block is size-delimited and may contain only chunk flags,
++    // with no residual data when all chunks are empty.
+     current->data_offset = get_bits_count(rw) / 8;
+     current->data_size = len - pos / 8;
+     skip_bits_long(rw, current->data_size * 8);
+ #else
+-    err = ff_cbs_h2645_write_slice_data(ctx, rw, current->data,
+-                                     current->data_size, 0);
+-    if (err < 0)
+-        return err;
++    if (current->data_size) {
++        err = ff_cbs_h2645_write_slice_data(ctx, rw, current->data,
++                                            current->data_size, 0);
++        if (err < 0)
++            return err;
++    }
+ #endif
+ 
+     av_refstruct_replace(&current->sc, priv->sc);
+diff --git a/libavcodec/cbs_sei.c b/libavcodec/cbs_sei.c
+index 4f04b9ff83..43e193fb00 100644
+--- a/libavcodec/cbs_sei.c
++++ b/libavcodec/cbs_sei.c
+@@ -25,6 +25,8 @@
+ #include "cbs_sei.h"
+ #include "libavutil/refstruct.h"
+ 
++#define MAX_FRAGMENT_SEI_MESSAGES 1024
++
+ #define HEADER(name) do { \
+         ff_cbs_trace_header(ctx, name); \
+     } while (0)
+diff --git a/libavcodec/cbs_sei_syntax_template.c b/libavcodec/cbs_sei_syntax_template.c
+index 4fc3061728..a8d78f2027 100644
+--- a/libavcodec/cbs_sei_syntax_template.c
++++ b/libavcodec/cbs_sei_syntax_template.c
+@@ -429,6 +429,8 @@ int FUNC(message_list)(CodedBitstreamContext *ctx, RWContext *rw,
+     int err, k;
+ 
+ #ifdef READ
++    CodedBitstreamH2645Context *h2645 = ctx->priv_data;
++
+     for (k = 0;; k++) {
+         uint32_t payload_type = 0;
+         uint32_t payload_size = 0;
+@@ -461,6 +463,12 @@ int FUNC(message_list)(CodedBitstreamContext *ctx, RWContext *rw,
+                             get_bits_count(rw) + 8 * payload_size));
+         skip_bits_long(&payload_gbc, get_bits_count(rw));
+ 
++        if (h2645->nb_sei_messages++ >= MAX_FRAGMENT_SEI_MESSAGES) {
++            av_log(ctx->log_ctx, AV_LOG_ERROR,
++                   "Too many SEI messages in a fragment.\n");
++            return AVERROR_PATCHWELCOME;
++        }
++
+         CHECK(ff_cbs_sei_list_add(current));
+         message = &current->messages[k];
+ 
+diff --git a/libavcodec/clearvideo.c b/libavcodec/clearvideo.c
+index bb1e818c94..d14a2a8028 100644
+--- a/libavcodec/clearvideo.c
++++ b/libavcodec/clearvideo.c
+@@ -718,6 +718,7 @@ static av_cold int clv_decode_init(AVCodecContext *avctx)
+     if (!c->pic || !c->prev || !c->mvi.mv)
+         return AVERROR(ENOMEM);
+ 
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&c->idsp, avctx);
+ 
+     ff_thread_once(&init_static_once, clv_init_static);
+diff --git a/libavcodec/decode.c b/libavcodec/decode.c
+index c9ec6a49e2..e005b87f24 100644
+--- a/libavcodec/decode.c
++++ b/libavcodec/decode.c
+@@ -771,10 +771,10 @@ int attribute_align_arg avcodec_send_packet(AVCodecContext *avctx, const AVPacke
+ static int apply_cropping(AVCodecContext *avctx, AVFrame *frame)
+ {
+     /* make sure we are noisy about decoders returning invalid cropping data */
+-    if (frame->crop_left >= INT_MAX - frame->crop_right        ||
+-        frame->crop_top  >= INT_MAX - frame->crop_bottom       ||
+-        (frame->crop_left + frame->crop_right) >= frame->width ||
+-        (frame->crop_top + frame->crop_bottom) >= frame->height) {
++    if (frame->crop_right  >= frame->width                        ||
++        frame->crop_left   >= frame->width  - frame->crop_right   ||
++        frame->crop_bottom >= frame->height                       ||
++        frame->crop_top    >= frame->height - frame->crop_bottom) {
+         av_log(avctx, AV_LOG_WARNING,
+                "Invalid cropping information set by a decoder: "
+                "%zu/%zu/%zu/%zu (frame size %dx%d). "
+@@ -2426,6 +2426,11 @@ av_cold void ff_decode_flush_buffers(AVCodecContext *avctx)
+ 
+     dc->nb_draining_errors = 0;
+     dc->draining_started   = 0;
++
++#if CONFIG_LIBLCEVC_DEC
++    if (!avci->is_frame_mt)
++        ff_lcevc_flush(dc->lcevc.ctx);
++#endif
+ }
+ 
+ av_cold AVCodecInternal *ff_decode_internal_alloc(void)
+diff --git a/libavcodec/g2meet.c b/libavcodec/g2meet.c
+index 9fada99344..6dd9d56f2a 100644
+--- a/libavcodec/g2meet.c
++++ b/libavcodec/g2meet.c
+@@ -185,6 +185,7 @@ static av_cold int jpg_init(AVCodecContext *avctx, JPGContext *c)
+         return ret;
+ 
+     ff_blockdsp_init(&c->bdsp);
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&c->idsp, avctx);
+     ff_permute_scantable(c->permutated_scantable, ff_zigzag_direct,
+                          c->idsp.idct_permutation);
+diff --git a/libavcodec/h264_parse.c b/libavcodec/h264_parse.c
+index 80573ae251..9058bef9c4 100644
+--- a/libavcodec/h264_parse.c
++++ b/libavcodec/h264_parse.c
+@@ -387,8 +387,9 @@ static int decode_extradata_ps(const uint8_t *data, int size, H264ParamSets *ps,
+                 break;
+             av_log(logctx, AV_LOG_DEBUG,
+                    "SPS decoding failure, trying again with the complete NAL\n");
+-            init_get_bits8(&tmp_gb, nal->raw_data + 1, nal->raw_size - 1);
+-            ret = ff_h264_decode_seq_parameter_set(&tmp_gb, logctx, ps, 0);
++            ret = init_get_bits8(&tmp_gb, nal->raw_data + 1, nal->raw_size - 1);
++            if (ret >= 0)
++                ret = ff_h264_decode_seq_parameter_set(&tmp_gb, logctx, ps, 0);
+             if (ret >= 0)
+                 break;
+             ret = ff_h264_decode_seq_parameter_set(&nal->gb, logctx, ps, 1);
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index 8534881a29..41483a803a 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -399,6 +399,7 @@ int ff_h264_update_thread_context(AVCodecContext *dst,
+     h->width_from_caller    = h1->width_from_caller;
+     h->height_from_caller   = h1->height_from_caller;
+     h->first_field          = h1->first_field;
++    h->missing_fields       = h1->missing_fields;
+     h->picture_structure    = h1->picture_structure;
+     h->mb_aff_frame         = h1->mb_aff_frame;
+     h->droppable            = h1->droppable;
+@@ -1637,6 +1638,8 @@ static int h264_field_start(H264Context *h, const H264SliceContext *sl,
+                 /* This frame was already output, we cannot draw into it
+                  * anymore.
+                  */
++                ff_thread_report_progress(&h->cur_pic_ptr->tf, INT_MAX,
++                                          h->picture_structure==PICT_BOTTOM_FIELD);
+                 h->first_field = 1;
+                 h->cur_pic_ptr = NULL;
+             } else {
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index 9e4b1222ab..43032ff8d1 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -792,8 +792,8 @@ static int decode_nal_units(H264Context *h, AVBufferRef *buf_ref,
+                 break;
+             av_log(h->avctx, AV_LOG_DEBUG,
+                    "SPS decoding failure, trying again with the complete NAL\n");
+-            init_get_bits8(&tmp_gb, nal->raw_data + 1, nal->raw_size - 1);
+-            if (ff_h264_decode_seq_parameter_set(&tmp_gb, avctx, &h->ps, 0) >= 0)
++            if (init_get_bits8(&tmp_gb, nal->raw_data + 1, nal->raw_size - 1) >= 0 &&
++                ff_h264_decode_seq_parameter_set(&tmp_gb, avctx, &h->ps, 0) >= 0)
+                 break;
+             ff_h264_decode_seq_parameter_set(&nal->gb, avctx, &h->ps, 1);
+             break;
+diff --git a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
+index 57f43be06f..39e4b97532 100644
+--- a/libavcodec/hevc/cabac.c
++++ b/libavcodec/hevc/cabac.c
+@@ -957,7 +957,7 @@ static int cabac_bypass_bits(CABACContext *c, int n)
+             bytestream += CABAC_BITS / 8;
+     }
+ 
+-    if (x < r << n) {
++    if (n <= CABAC_BITS && x < r << n) {
+         c->low = x % r;
+         c->bytestream = bytestream;
+         return x / r;
+@@ -1489,7 +1489,7 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+ 
+                         trans_coeff_level += last_coeff_abs_level_remaining;
+                         if (trans_coeff_level > (3 << c_rice_param))
+-                            c_rice_param = sps->persistent_rice_adaptation_enabled ? c_rice_param + 1 : FFMIN(c_rice_param + 1, 4);
++                            c_rice_param = FFMIN(c_rice_param + 1, sps->persistent_rice_adaptation_enabled ? 16 + 6 : 4);
+                         if (sps->persistent_rice_adaptation_enabled && !rice_init) {
+                             int c_rice_p_init = lc->stat_coeff[sb_type] / 4;
+                             if (last_coeff_abs_level_remaining >= (3 << c_rice_p_init))
+@@ -1505,7 +1505,7 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+ 
+                     trans_coeff_level = 1 + last_coeff_abs_level_remaining;
+                     if (trans_coeff_level > (3 << c_rice_param))
+-                        c_rice_param = sps->persistent_rice_adaptation_enabled ? c_rice_param + 1 : FFMIN(c_rice_param + 1, 4);
++                        c_rice_param = FFMIN(c_rice_param + 1, sps->persistent_rice_adaptation_enabled ? 16 + 6 : 4);
+                     if (sps->persistent_rice_adaptation_enabled && !rice_init) {
+                         int c_rice_p_init = lc->stat_coeff[sb_type] / 4;
+                         if (last_coeff_abs_level_remaining >= (3 << c_rice_p_init))
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index 95932563f1..dab543bc9f 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -3214,7 +3214,7 @@ static int decode_slice_data(HEVCContext *s, const HEVCLayerContext *l,
+     if (ff_decode_skip_all_pixels(s->avctx))
+         return 0;
+ 
+-    if (s->avctx->profile == AV_PROFILE_HEVC_SCC) {
++    if (s->avctx->profile == AV_PROFILE_HEVC_SCC || pps->pps_curr_pic_ref_enabled_flag) {
+         av_log(s->avctx, AV_LOG_ERROR,
+                "SCC profile is not yet implemented in hevc native decoder.\n");
+         return AVERROR_PATCHWELCOME;
+@@ -3239,6 +3239,7 @@ static int decode_slice_data(HEVCContext *s, const HEVCLayerContext *l,
+ 
+     if (s->avctx->active_thread_type == FF_THREAD_SLICE  &&
+         s->sh.num_entry_point_offsets > 0                &&
++        s->sh.slice_ctb_addr_rs % pps->sps->ctb_width == 0 &&
+         pps->num_tile_rows == 1 && pps->num_tile_columns == 1)
+         return hls_slice_data_wpp(s, nal);
+ 
+@@ -4463,6 +4464,7 @@ static av_cold void hevc_decode_flush(AVCodecContext *avctx)
+ {
+     HEVCContext *s = avctx->priv_data;
+     ff_hevc_flush_dpb(s);
++    av_container_fifo_drain(s->output_fifo, av_container_fifo_can_read(s->output_fifo));
+     ff_hevc_reset_sei(&s->sei);
+     ff_dovi_ctx_flush(&s->dovi_ctx);
+     av_buffer_unref(&s->rpu_buf);
+diff --git a/libavcodec/hevc/mvs.c b/libavcodec/hevc/mvs.c
+index 937c7cf753..7648d5bcfc 100644
+--- a/libavcodec/hevc/mvs.c
++++ b/libavcodec/hevc/mvs.c
+@@ -224,7 +224,7 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+     const MvField *tab_mvf;
+     MvField temp_col;
+     int x, y, x_pu, y_pu;
+-    int min_pu_width = sps->min_pu_width;
++    int min_pu_width, log2_min_pu_size;
+     int availableFlagLXCol = 0;
+     int colPic;
+ 
+@@ -237,6 +237,8 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+ 
+     tab_mvf = ref->tab_mvf;
+     colPic  = ref->poc;
++    min_pu_width     = ref->pps->sps->min_pu_width;
++    log2_min_pu_size = ref->pps->sps->log2_min_pu_size;
+ 
+     //bottom right collocated motion vector
+     x = x0 + nPbW;
+@@ -250,8 +252,8 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+         y                 &= ~15;
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_await(&ref->tf, y);
+-        x_pu               = x >> sps->log2_min_pu_size;
+-        y_pu               = y >> sps->log2_min_pu_size;
++        x_pu               = x >> log2_min_pu_size;
++        y_pu               = y >> log2_min_pu_size;
+         temp_col           = TAB_MVF(x_pu, y_pu);
+         availableFlagLXCol = DERIVE_TEMPORAL_COLOCATED_MVS;
+     }
+@@ -264,8 +266,8 @@ static int temporal_luma_motion_vector(const HEVCContext *s, const HEVCSPS *sps,
+         y                 &= ~15;
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_await(&ref->tf, y);
+-        x_pu               = x >> sps->log2_min_pu_size;
+-        y_pu               = y >> sps->log2_min_pu_size;
++        x_pu               = x >> log2_min_pu_size;
++        y_pu               = y >> log2_min_pu_size;
+         temp_col           = TAB_MVF(x_pu, y_pu);
+         availableFlagLXCol = DERIVE_TEMPORAL_COLOCATED_MVS;
+     }
+diff --git a/libavcodec/hevc/ps.c b/libavcodec/hevc/ps.c
+index 3341458379..9acfff925e 100644
+--- a/libavcodec/hevc/ps.c
++++ b/libavcodec/hevc/ps.c
+@@ -579,7 +579,7 @@ static int decode_vps_ext(GetBitContext *gb, AVCodecContext *avctx, HEVCVPS *vps
+ 
+     if (get_bits1(gb)) { /* vps_nuh_layer_id_present_flag */
+         int layer_id_in_nuh = get_bits(gb, 6);
+-        if (layer_id_in_nuh >= FF_ARRAY_ELEMS(vps->layer_idx)) {
++        if (!layer_id_in_nuh || layer_id_in_nuh >= FF_ARRAY_ELEMS(vps->layer_idx)) {
+             av_log(avctx, AV_LOG_ERROR, "Invalid layer_id_in_nuh[1]: %d\n",
+                    layer_id_in_nuh);
+             return AVERROR_INVALIDDATA;
+diff --git a/libavcodec/imc.c b/libavcodec/imc.c
+index 014f9bbfaa..cda72d2be9 100644
+--- a/libavcodec/imc.c
++++ b/libavcodec/imc.c
+@@ -192,6 +192,11 @@ static av_cold int imc_decode_init(AVCodecContext *avctx)
+     static AVOnce init_static_once = AV_ONCE_INIT;
+     float scale = 1.0f / (16384);
+ 
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate %d\n", avctx->sample_rate);
++        return AVERROR(EINVAL);
++    }
++
+     if (avctx->codec_id == AV_CODEC_ID_IAC && avctx->sample_rate > 96000) {
+         av_log(avctx, AV_LOG_ERROR,
+                "Strange sample rate of %i, file likely corrupt or "
+diff --git a/libavcodec/imm4.c b/libavcodec/imm4.c
+index d945a440f2..891e8dacad 100644
+--- a/libavcodec/imm4.c
++++ b/libavcodec/imm4.c
+@@ -508,6 +508,7 @@ static av_cold int decode_init(AVCodecContext *avctx)
+     IMM4Context *s = avctx->priv_data;
+ 
+     ff_bswapdsp_init(&s->bdsp);
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&s->idsp, avctx);
+ 
+     s->prev_frame = av_frame_alloc();
+diff --git a/libavcodec/lcevc_parser.c b/libavcodec/lcevc_parser.c
+index 6a49cf29de..5d9e43c594 100644
+--- a/libavcodec/lcevc_parser.c
++++ b/libavcodec/lcevc_parser.c
+@@ -138,10 +138,10 @@ static int parse_nal_unit(AVCodecParserContext *s, AVCodecContext *avctx,
+                 tile_dimensions_type = get_bits(&gb, 2);
+                 skip_bits(&gb, 4);
+                 if (processed_planes_type_flag)
+-                    skip_bits(&gb, 4);
++                    skip_bits(&gb, 8);
+                 if (temporal_step_width_modifier_signalled_flag)
+                     skip_bits(&gb, 8);
+-                if (upsample_type)
++                if (upsample_type == 4)
+                     skip_bits_long(&gb, 64);
+                 if (level1_filtering_signalled_flag)
+                     skip_bits(&gb, 8);
+diff --git a/libavcodec/lcevcdec.c b/libavcodec/lcevcdec.c
+index 3ce50af47e..40bb3d246b 100644
+--- a/libavcodec/lcevcdec.c
++++ b/libavcodec/lcevcdec.c
+@@ -169,6 +169,17 @@ static int lcevc_flush_pictures(FFLCEVCContext *lcevc)
+     return 0;
+ }
+ 
++void ff_lcevc_flush(FFLCEVCContext *lcevc)
++{
++    if (!lcevc || lcevc->initialized != FF_LCEVCDEC_INIT)
++        return;
++
++    if (LCEVC_FlushDecoder(lcevc->decoder) != LCEVC_Success ||
++        LCEVC_SynchronizeDecoder(lcevc->decoder, 0) != LCEVC_Success ||
++        lcevc_flush_pictures(lcevc) < 0)
++        av_log(lcevc, AV_LOG_ERROR, "Failed to flush LCEVC decoder\n");
++}
++
+ static int lcevc_send_frame(FFLCEVCFrame *frame_ctx, const AVFrame *in)
+ {
+     FFLCEVCContext *lcevc = frame_ctx->lcevc;
+@@ -606,11 +617,12 @@ int ff_lcevc_alloc(FFLCEVCContext **plcevc, AVDictionary **options, int loglevel
+ 
+     ret = av_opt_set_dict2(lcevc, options, 0);
+     if (ret < 0)
+-        return ret;
++        goto fail;
+ 
+     if (t = av_dict_iterate(*options, NULL)) {
+         av_log(NULL, AV_LOG_FATAL, "liblcevc-dec option %s not found.\n", t->key);
+-        return AVERROR_OPTION_NOT_FOUND;
++        ret = AVERROR_OPTION_NOT_FOUND;
++        goto fail;
+     }
+ 
+     lcevc->frag = av_mallocz(sizeof(*lcevc->frag));
+diff --git a/libavcodec/lcevcdec.h b/libavcodec/lcevcdec.h
+index 91b58d15a5..0419a078b2 100644
+--- a/libavcodec/lcevcdec.h
++++ b/libavcodec/lcevcdec.h
+@@ -65,6 +65,7 @@ typedef struct FFLCEVCFrame {
+ 
+ int ff_lcevc_alloc(FFLCEVCContext **plcevc, AVDictionary **options, int loglevel);
+ int ff_lcevc_process(void *logctx, struct AVFrame *frame);
++void ff_lcevc_flush(FFLCEVCContext *lcevc);
+ int ff_lcevc_parse_frame(FFLCEVCContext *lcevc, const struct AVFrame *frame,
+                          enum AVPixelFormat *format, enum AVPixelFormat *base_format,
+                          int *width, int *height);
+diff --git a/libavcodec/leaddec.c b/libavcodec/leaddec.c
+index e0fa07fd1d..5360862d2e 100644
+--- a/libavcodec/leaddec.c
++++ b/libavcodec/leaddec.c
+@@ -82,6 +82,7 @@ static av_cold int lead_decode_init(AVCodecContext * avctx)
+         return AVERROR_INVALIDDATA;
+ 
+     ff_blockdsp_init(&s->bdsp);
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&s->idsp, avctx);
+     ff_permute_scantable(s->permutated_scantable, ff_zigzag_direct, s->idsp.idct_permutation);
+ 
+diff --git a/libavcodec/libspeexdec.c b/libavcodec/libspeexdec.c
+index 46f65ab075..54c1e5f6bd 100644
+--- a/libavcodec/libspeexdec.c
++++ b/libavcodec/libspeexdec.c
+@@ -94,6 +94,10 @@ static av_cold int libspeex_decode_init(AVCodecContext *avctx)
+     s->frame_size      =  160 << spx_mode;
+     if (!avctx->sample_rate)
+         avctx->sample_rate = 8000 << spx_mode;
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate: %d\n", avctx->sample_rate);
++        return AVERROR_INVALIDDATA;
++    }
+ 
+     if (channels < 1 || channels > 2) {
+         /* libspeex can handle mono or stereo if initialized as stereo */
+diff --git a/libavcodec/libx265.c b/libavcodec/libx265.c
+index 0ec4f87f5f..a6738aaa9b 100644
+--- a/libavcodec/libx265.c
++++ b/libavcodec/libx265.c
+@@ -608,6 +608,11 @@ static av_cold int libx265_encode_init(AVCodecContext *avctx)
+         return AVERROR_INVALIDDATA;
+     }
+ 
++    /* x265 may adjust the B-frame settings when opening the encoder */
++    ctx->api->encoder_parameters(ctx->encoder, ctx->params);
++    avctx->has_b_frames = ctx->params->bframes ?
++                          ctx->params->bBPyramid ? 2 : 1 : 0;
++
+     if (avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) {
+         x265_nal *nal;
+         int nnal;
+diff --git a/libavcodec/mdec.c b/libavcodec/mdec.c
+index 6ea64a8a3b..34f08acbff 100644
+--- a/libavcodec/mdec.c
++++ b/libavcodec/mdec.c
+@@ -221,6 +221,7 @@ static av_cold int decode_init(AVCodecContext *avctx)
+ 
+     ff_blockdsp_init(&a->bdsp);
+     ff_bswapdsp_init(&a->bbdsp);
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&a->idsp, avctx);
+     ff_mpeg12_init_vlcs();
+     ff_permute_scantable(a->permutated_scantable, ff_zigzag_direct,
+diff --git a/libavcodec/mimic.c b/libavcodec/mimic.c
+index e9f77d90d9..b98886edc7 100644
+--- a/libavcodec/mimic.c
++++ b/libavcodec/mimic.c
+@@ -133,6 +133,7 @@ static av_cold int mimic_decode_init(AVCodecContext *avctx)
+     ff_blockdsp_init(&ctx->bdsp);
+     ff_bswapdsp_init(&ctx->bbdsp);
+     ff_hpeldsp_init(&ctx->hdsp, avctx->flags);
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&ctx->idsp, avctx);
+     ff_permute_scantable(ctx->permutated_scantable, col_zag, ctx->idsp.idct_permutation);
+ 
+diff --git a/libavcodec/mpeg12dec.c b/libavcodec/mpeg12dec.c
+index e30fa843cc..baea2bf713 100644
+--- a/libavcodec/mpeg12dec.c
++++ b/libavcodec/mpeg12dec.c
+@@ -2874,6 +2874,7 @@ static av_cold int ipu_decode_init(AVCodecContext *avctx)
+     avctx->pix_fmt = AV_PIX_FMT_YUV420P;
+     m->avctx       = avctx;
+ 
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&m->idsp, avctx);
+     ff_mpeg12_init_vlcs();
+ 
+diff --git a/libavcodec/mpeg4videodec.c b/libavcodec/mpeg4videodec.c
+index e080c83f9d..ece7f90429 100644
+--- a/libavcodec/mpeg4videodec.c
++++ b/libavcodec/mpeg4videodec.c
+@@ -3924,6 +3924,7 @@ static int mpeg4_update_thread_context(AVCodecContext *dst,
+     s->cplx_estimation_trash_b   = s1->cplx_estimation_trash_b;
+     s->rgb                       = s1->rgb;
+     s->h.c.studio_profile        = s1->h.c.studio_profile;
++    s->h.c.context_reinit        = s1->h.c.context_reinit;
+ 
+     s->h.skipped_last_frame      = s1->h.skipped_last_frame;
+     s->h.padding_bug_score       = s1->h.padding_bug_score; // FIXME: racy
+diff --git a/libavcodec/mpegaudiodec_template.c b/libavcodec/mpegaudiodec_template.c
+index b146307dd9..b7e5a70c04 100644
+--- a/libavcodec/mpegaudiodec_template.c
++++ b/libavcodec/mpegaudiodec_template.c
+@@ -285,6 +285,11 @@ static av_cold int decode_ctx_init(AVCodecContext *avctx, MPADecodeContext *s)
+ {
+     static AVOnce init_static_once = AV_ONCE_INIT;
+ 
++    if (avctx->codec_id == AV_CODEC_ID_AHX && avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Sample rate must be set for AHX\n");
++        return AVERROR(EINVAL);
++    }
++
+     s->avctx = avctx;
+ 
+ #if USE_FLOATS
+diff --git a/libavcodec/mpegvideo_dec.c b/libavcodec/mpegvideo_dec.c
+index 6018e532df..1a7161c7ac 100644
+--- a/libavcodec/mpegvideo_dec.c
++++ b/libavcodec/mpegvideo_dec.c
+@@ -98,6 +98,7 @@ av_cold int ff_mpv_decode_init(MpegEncContext *s, AVCodecContext *avctx)
+     /* convert fourcc to upper case */
+     s->codec_tag       = ff_toupper4(avctx->codec_tag);
+ 
++    avctx->bits_per_raw_sample = 0;
+     ff_mpv_idct_init(s);
+ 
+     ff_h264chroma_init(&s->h264chroma, 8); //for lowres
+@@ -310,6 +311,7 @@ static void color_frame(AVFrame *frame, int luma)
+ int ff_mpv_alloc_dummy_frames(MpegEncContext *s)
+ {
+     AVCodecContext *avctx = s->avctx;
++    int luma_val = s->codec_id == AV_CODEC_ID_FLV1 || s->codec_id == AV_CODEC_ID_H263 ? 16 : 0x80;
+     int ret;
+ 
+     av_assert1(!s->last_pic.ptr || s->last_pic.ptr->f->buf[0]);
+@@ -328,16 +330,17 @@ int ff_mpv_alloc_dummy_frames(MpegEncContext *s)
+         if (ret < 0)
+             return ret;
+ 
+-        if (!avctx->hwaccel) {
+-            int luma_val = s->codec_id == AV_CODEC_ID_FLV1 || s->codec_id == AV_CODEC_ID_H263 ? 16 : 0x80;
++        if (!avctx->hwaccel)
+             color_frame(s->last_pic.ptr->f, luma_val);
+-        }
+     }
+     if (!s->next_pic.ptr && s->pict_type == AV_PICTURE_TYPE_B) {
+         /* Allocate a dummy frame */
+         ret = alloc_dummy_frame(s, &s->next_pic);
+         if (ret < 0)
+             return ret;
++
++        if (!avctx->hwaccel)
++            color_frame(s->next_pic.ptr->f, luma_val);
+     }
+ 
+     av_assert0(s->pict_type == AV_PICTURE_TYPE_I || (s->last_pic.ptr &&
+diff --git a/libavcodec/nuv.c b/libavcodec/nuv.c
+index c2301be77b..d9cd50107a 100644
+--- a/libavcodec/nuv.c
++++ b/libavcodec/nuv.c
+@@ -324,6 +324,7 @@ static av_cold int decode_init(AVCodecContext *avctx)
+     if (avctx->extradata_size)
+         get_quant(avctx, c, avctx->extradata, avctx->extradata_size);
+ 
++    avctx->bits_per_raw_sample = 0;
+     ff_rtjpeg_init(&c->rtj, avctx);
+ 
+     if ((ret = codec_reinit(avctx, avctx->width, avctx->height, -1)) < 0)
+diff --git a/libavcodec/nvenc.c b/libavcodec/nvenc.c
+index 6e7331405f..b73c96b575 100644
+--- a/libavcodec/nvenc.c
++++ b/libavcodec/nvenc.c
+@@ -1780,10 +1780,10 @@ static av_cold int nvenc_setup_encoder(AVCodecContext *avctx)
+         }
+     }
+ 
+-    if (avctx->gop_size > 0) {
++    if (avctx->gop_size > 1) {
+         // only overwrite preset if a GOP size was selected as input
+         ctx->encode_config.gopLength = avctx->gop_size;
+-    } else if (avctx->gop_size == 0) {
++    } else if (avctx->gop_size >= 0) {
+         ctx->encode_config.frameIntervalP = 0;
+         ctx->encode_config.gopLength = 1;
+     }
+diff --git a/libavcodec/prores_raw_parser.c b/libavcodec/prores_raw_parser.c
+index c75c3a30d4..6b91be4f4e 100644
+--- a/libavcodec/prores_raw_parser.c
++++ b/libavcodec/prores_raw_parser.c
+@@ -28,6 +28,10 @@ static int prores_raw_parse(AVCodecParserContext *s, AVCodecContext *avctx,
+ {
+     GetByteContext gb;
+ 
++    /* This parser only performs analysis */
++    *poutbuf      = buf;
++    *poutbuf_size = buf_size;
++
+     switch (avctx->codec_tag) {
+     case 0:
+         break;
+@@ -77,10 +81,6 @@ static int prores_raw_parse(AVCodecParserContext *s, AVCodecContext *avctx,
+     s->field_order = AV_FIELD_PROGRESSIVE;
+     s->picture_structure = AV_PICTURE_STRUCTURE_FRAME;
+ 
+-    /* This parser only performs analysis */
+-    *poutbuf      = buf;
+-    *poutbuf_size = buf_size;
+-
+     return buf_size;
+ }
+ 
+diff --git a/libavcodec/proresenc_anatoliy.c b/libavcodec/proresenc_anatoliy.c
+index d8c5a48300..ffcb547fae 100644
+--- a/libavcodec/proresenc_anatoliy.c
++++ b/libavcodec/proresenc_anatoliy.c
+@@ -480,13 +480,14 @@ static av_always_inline int encode_alpha_slice_data(AVCodecContext *avctx, int8_
+     }
+ }
+ 
+-static inline void subimage_with_fill_template(const uint16_t *src, unsigned x, unsigned y,
+-                                               unsigned stride, unsigned width, unsigned height, uint16_t *dst,
++static inline void subimage_with_fill_template(const uint16_t *src, int x, int y,
++                                               ptrdiff_t stride, unsigned width, unsigned height, uint16_t *dst,
+                                                unsigned dst_width, unsigned dst_height, int is_alpha_plane,
+                                                int is_interlaced, int is_top_field)
+ {
+     int box_width = FFMIN(width - x, dst_width);
+-    int i, j, src_stride, box_height;
++    int i, j, box_height;
++    ptrdiff_t src_stride;
+     uint16_t last_pix, *last_line;
+ 
+     if (!is_interlaced) {
+@@ -529,7 +530,7 @@ static inline void subimage_with_fill_template(const uint16_t *src, unsigned x,
+ }
+ 
+ static void subimage_with_fill(const uint16_t *src, unsigned x, unsigned y,
+-        unsigned stride, unsigned width, unsigned height, uint16_t *dst,
++        ptrdiff_t stride, unsigned width, unsigned height, uint16_t *dst,
+         unsigned dst_width, unsigned dst_height, int is_interlaced, int is_top_field)
+ {
+     subimage_with_fill_template(src, x, y, stride, width, height, dst, dst_width, dst_height, 0, is_interlaced, is_top_field);
+@@ -537,7 +538,7 @@ static void subimage_with_fill(const uint16_t *src, unsigned x, unsigned y,
+ 
+ /* reorganize alpha data and convert 10b -> 16b */
+ static void subimage_alpha_with_fill(const uint16_t *src, unsigned x, unsigned y,
+-                               unsigned stride, unsigned width, unsigned height, uint16_t *dst,
++                               ptrdiff_t stride, unsigned width, unsigned height, uint16_t *dst,
+                                unsigned dst_width, unsigned dst_height, int is_interlaced, int is_top_field)
+ {
+     subimage_with_fill_template(src, x, y, stride, width, height, dst, dst_width, dst_height, 1, is_interlaced, is_top_field);
+diff --git a/libavcodec/qdm2.c b/libavcodec/qdm2.c
+index 796321f9d8..b56375a908 100644
+--- a/libavcodec/qdm2.c
++++ b/libavcodec/qdm2.c
+@@ -1766,6 +1766,10 @@ static av_cold int qdm2_decode_init(AVCodecContext *avctx)
+     av_channel_layout_default(&avctx->ch_layout, s->channels);
+ 
+     avctx->sample_rate = bytestream2_get_be32u(&gb);
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate %d\n", avctx->sample_rate);
++        return AVERROR_INVALIDDATA;
++    }
+     avctx->bit_rate    = bytestream2_get_be32u(&gb);
+     s->group_size      = bytestream2_get_be32u(&gb);
+     s->fft_size        = bytestream2_get_be32u(&gb);
+diff --git a/libavcodec/ra144dec.c b/libavcodec/ra144dec.c
+index 943e84e1f8..5a47583150 100644
+--- a/libavcodec/ra144dec.c
++++ b/libavcodec/ra144dec.c
+@@ -43,6 +43,8 @@ static av_cold int ra144_decode_init(AVCodecContext * avctx)
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_S16;
++    if (!avctx->sample_rate)
++        avctx->sample_rate = 8000;
+ 
+     return 0;
+ }
+diff --git a/libavcodec/ra288.c b/libavcodec/ra288.c
+index 550af7f29f..ac2e81cdcd 100644
+--- a/libavcodec/ra288.c
++++ b/libavcodec/ra288.c
+@@ -74,6 +74,8 @@ static av_cold int ra288_decode_init(AVCodecContext *avctx)
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_FLT;
++    if (!avctx->sample_rate)
++        avctx->sample_rate = 8000;
+ 
+     if (avctx->block_align != 38) {
+         av_log(avctx, AV_LOG_ERROR, "unsupported block align\n");
+diff --git a/libavcodec/sipr.c b/libavcodec/sipr.c
+index ebd7dab03c..c865cd3e44 100644
+--- a/libavcodec/sipr.c
++++ b/libavcodec/sipr.c
+@@ -503,8 +503,12 @@ static av_cold int sipr_decoder_init(AVCodecContext * avctx)
+     if (ctx->mode == MODE_16k) {
+         ff_sipr_init_16k(ctx);
+         ctx->decode_frame = ff_sipr_decode_frame_16k;
++        if (!avctx->sample_rate)
++            avctx->sample_rate = 16000;
+     } else {
+         ctx->decode_frame = decode_frame;
++        if (!avctx->sample_rate)
++            avctx->sample_rate = 8000;
+     }
+ 
+     for (i = 0; i < LP_FILTER_ORDER; i++)
+diff --git a/libavcodec/siren.c b/libavcodec/siren.c
+index e76f21bc7e..5db1c4e99a 100644
+--- a/libavcodec/siren.c
++++ b/libavcodec/siren.c
+@@ -402,6 +402,8 @@ static av_cold int siren_init(AVCodecContext *avctx)
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_FLT;
++    if (!avctx->sample_rate && avctx->codec_id == AV_CODEC_ID_SIREN)
++        avctx->sample_rate = 16000;
+ 
+     s->rate_control_possibilities = 16;
+     s->esf_adjustment = 7;
+diff --git a/libavcodec/speedhqdec.c b/libavcodec/speedhqdec.c
+index 76c9e7c48b..48e5f7340e 100644
+--- a/libavcodec/speedhqdec.c
++++ b/libavcodec/speedhqdec.c
+@@ -604,6 +604,7 @@ static av_cold int speedhq_decode_init(AVCodecContext *avctx)
+         return AVERROR_UNKNOWN;
+ 
+     ff_blockdsp_init(&s->bdsp);
++    avctx->bits_per_raw_sample = 0;
+     ff_idctdsp_init(&s->idsp, avctx);
+     ff_permute_scantable(s->permutated_intra_scantable, ff_zigzag_direct,
+                          s->idsp.idct_permutation);
+diff --git a/libavcodec/version.h b/libavcodec/version.h
+index e0fe2eb7b8..906d0518e4 100644
+--- a/libavcodec/version.h
++++ b/libavcodec/version.h
+@@ -30,7 +30,7 @@
+ #include "version_major.h"
+ 
+ #define LIBAVCODEC_VERSION_MINOR  24
+-#define LIBAVCODEC_VERSION_MICRO 100
++#define LIBAVCODEC_VERSION_MICRO 101
+ 
+ #define LIBAVCODEC_VERSION_INT  AV_VERSION_INT(LIBAVCODEC_VERSION_MAJOR, \
+                                                LIBAVCODEC_VERSION_MINOR, \
+diff --git a/libavcodec/vima.c b/libavcodec/vima.c
+index bde7033c2c..b1149cf4c0 100644
+--- a/libavcodec/vima.c
++++ b/libavcodec/vima.c
+@@ -111,6 +111,11 @@ static av_cold int decode_init(AVCodecContext *avctx)
+ {
+     static AVOnce init_static_once = AV_ONCE_INIT;
+ 
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate: %d\n", avctx->sample_rate);
++        return AVERROR(EINVAL);
++    }
++
+     avctx->sample_fmt = AV_SAMPLE_FMT_S16;
+ 
+     ff_thread_once(&init_static_once, predict_table_init);
+diff --git a/libavcodec/vp8.c b/libavcodec/vp8.c
+index ba22a9ee38..5430dbadc1 100644
+--- a/libavcodec/vp8.c
++++ b/libavcodec/vp8.c
+@@ -1595,7 +1595,8 @@ void xchg_mb_border(uint8_t *top_border, uint8_t *src_y, uint8_t *src_cb,
+             AV_COPY64(b, a);                                                  \
+     } while (0)
+ 
+-    XCHG(top_border_m1 + 8, src_y - 8, xchg);
++    if (mb_x)
++        XCHG(top_border_m1 + 8, src_y - 8, xchg);
+     XCHG(top_border, src_y, xchg);
+     XCHG(top_border + 8, src_y + 8, 1);
+     if (mb_x < mb_width - 1)
+@@ -1604,8 +1605,10 @@ void xchg_mb_border(uint8_t *top_border, uint8_t *src_y, uint8_t *src_cb,
+     // only copy chroma for normal loop filter
+     // or to initialize the top row to 127
+     if (!simple || !mb_y) {
+-        XCHG(top_border_m1 + 16, src_cb - 8, xchg);
+-        XCHG(top_border_m1 + 24, src_cr - 8, xchg);
++        if (mb_x) {
++            XCHG(top_border_m1 + 16, src_cb - 8, xchg);
++            XCHG(top_border_m1 + 24, src_cr - 8, xchg);
++        }
+         XCHG(top_border + 16, src_cb, 1);
+         XCHG(top_border + 24, src_cr, 1);
+     }
+@@ -2372,10 +2375,10 @@ static int vp8_decode_mv_mb_modes(AVCodecContext *avctx, VP8Frame *cur_frame,
+         int sliced_threading = (avctx->active_thread_type == FF_THREAD_SLICE) && \
+                                (num_jobs > 1);                                \
+         int is_null          = !next_td || !prev_td;                          \
++        atomic_store(&td->thread_mb_pos, pos);                                \
+         int pos_check        = (is_null) ? 1 :                                \
+             (next_td != td && pos >= atomic_load(&next_td->wait_mb_pos)) ||   \
+             (prev_td != td && pos >= atomic_load(&prev_td->wait_mb_pos));     \
+-        atomic_store(&td->thread_mb_pos, pos);                                \
+         if (sliced_threading && pos_check) {                                  \
+             pthread_mutex_lock(&td->lock);                                    \
+             pthread_cond_broadcast(&td->cond);                                \
+@@ -2511,7 +2514,7 @@ static av_always_inline int decode_mb_row_no_filter(AVCodecContext *avctx, void
+         td->mv_bounds.mv_min.x -= 64;
+         td->mv_bounds.mv_max.x -= 64;
+ 
+-        if (mb_x == s->mb_width + 1) {
++        if (mb_x == s->mb_width - 1) {
+             update_pos(td, mb_y, s->mb_width + 3);
+         } else {
+             update_pos(td, mb_y, mb_x);
+diff --git a/libavcodec/vp9.c b/libavcodec/vp9.c
+index 3a52b8444f..8490d87e2c 100644
+--- a/libavcodec/vp9.c
++++ b/libavcodec/vp9.c
+@@ -328,10 +328,9 @@ static int update_size(AVCodecContext *avctx, int w, int h)
+         ff_vp9dsp_init(&s->dsp, s->s.h.bpp, avctx->flags & AV_CODEC_FLAG_BITEXACT);
+         ff_videodsp_init(&s->vdsp, s->s.h.bpp);
+         s->last_bpp = s->s.h.bpp;
+-        changed = 1;
+     }
+ 
+-    return changed;
++    return 1;
+ }
+ 
+ static int update_block_buffers(AVCodecContext *avctx)
+@@ -820,7 +819,7 @@ static int decode_frame_header(AVCodecContext *avctx,
+     }
+     s->s.h.tiling.log2_tile_rows = decode012(&s->gb);
+     s->s.h.tiling.tile_rows = 1 << s->s.h.tiling.log2_tile_rows;
+-    if (s->s.h.tiling.tile_cols != (1 << s->s.h.tiling.log2_tile_cols) || changed) {
++    if (!s->td || s->s.h.tiling.tile_cols != (1 << s->s.h.tiling.log2_tile_cols) || changed) {
+         int n_range_coders;
+         VPXRangeCoder *rc;
+ 
+@@ -833,7 +832,9 @@ static int decode_frame_header(AVCodecContext *avctx,
+         s->s.h.tiling.tile_cols = 1 << s->s.h.tiling.log2_tile_cols;
+         s->active_tile_cols = avctx->active_thread_type == FF_THREAD_SLICE ?
+                               s->s.h.tiling.tile_cols : 1;
+-        vp9_alloc_entries(avctx, s->sb_rows);
++        ret = vp9_alloc_entries(avctx, s->sb_rows);
++        if (ret < 0)
++            return ret;
+         if (avctx->active_thread_type == FF_THREAD_SLICE) {
+             n_range_coders = 4; // max_tile_rows
+         } else {
+@@ -1264,7 +1265,7 @@ static void free_buffers(VP9Context *s)
+     int i;
+ 
+     av_freep(&s->intra_pred_data[0]);
+-    for (i = 0; i < s->active_tile_cols; i++)
++    for (i = 0; s->td && i < s->active_tile_cols; i++)
+         vp9_tile_data_free(&s->td[i]);
+ }
+ 
+@@ -1739,6 +1740,7 @@ static int vp9_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+     s->pass = s->s.frames[CUR_FRAME].uses_2pass =
+         avctx->active_thread_type == FF_THREAD_FRAME && s->s.h.refreshctx && !s->s.h.parallelmode;
+     if ((ret = update_block_buffers(avctx)) < 0) {
++        vp9_tile_data_free(&s->td[0]);
+         av_log(avctx, AV_LOG_ERROR,
+                "Failed to allocate block buffers\n");
+         goto fail;
+diff --git a/libavcodec/vvc/dec.c b/libavcodec/vvc/dec.c
+index b2dcc853ac..90ebe7614f 100644
+--- a/libavcodec/vvc/dec.c
++++ b/libavcodec/vvc/dec.c
+@@ -1244,10 +1244,9 @@ static av_cold void vvc_decode_flush(AVCodecContext *avctx)
+     while (s->nb_delayed)
+         wait_delayed_frame(s, NULL, &got_output);
+ 
+-    if (s->fcs) {
+-        VVCFrameContext *last = get_frame_context(s, s->fcs, s->nb_frames - 1);
+-        ff_vvc_sei_reset(&last->sei);
+-        ff_vvc_flush_dpb(last);
++    for (int i = 0; s->fcs && i < s->nb_fcs; i++) {
++        ff_vvc_sei_reset(&s->fcs[i].sei);
++        ff_vvc_flush_dpb(&s->fcs[i]);
+     }
+ 
+     s->ps.sps_id_used = 0;
+diff --git a/libavcodec/vvc/dec.h b/libavcodec/vvc/dec.h
+index 7ea88c19f4..beefb083d1 100644
+--- a/libavcodec/vvc/dec.h
++++ b/libavcodec/vvc/dec.h
+@@ -64,10 +64,10 @@ typedef struct RefPicListTab {
+ } RefPicListTab;
+ 
+ typedef struct VVCWindow {
+-    int16_t left_offset;
+-    int16_t right_offset;
+-    int16_t top_offset;
+-    int16_t bottom_offset;
++    int left_offset;
++    int right_offset;
++    int top_offset;
++    int bottom_offset;
+ } VVCWindow;
+ 
+ typedef struct VVCFrame {
+diff --git a/libavcodec/vvc/ps.c b/libavcodec/vvc/ps.c
+index 84adaf191d..a1e63a9247 100644
+--- a/libavcodec/vvc/ps.c
++++ b/libavcodec/vvc/ps.c
+@@ -26,6 +26,7 @@
+ #include "libavcodec/cbs_h266.h"
+ #include "libavcodec/decode.h"
+ #include "libavcodec/h2645data.h"
++#include "libavutil/imgutils.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/refstruct.h"
+@@ -758,6 +759,12 @@ static int decode_ps(VVCParamSets *ps, AVCodecContext *c, const SliceContext *sc
+     if (!rsps)
+         return AVERROR_INVALIDDATA;
+ 
++    ret = av_image_check_size2(rpps->pps_pic_width_in_luma_samples,
++                               rpps->pps_pic_height_in_luma_samples,
++                               c->max_pixels, AV_PIX_FMT_NONE, 0, c);
++    if (ret < 0)
++        return ret;
++
+     ret = decode_sps(ps, c, rsps, is_clvss);
+     if (ret < 0)
+         return ret;
+diff --git a/libavcodec/vvc/refs.c b/libavcodec/vvc/refs.c
+index e0eab0cefa..b5108fc60a 100644
+--- a/libavcodec/vvc/refs.c
++++ b/libavcodec/vvc/refs.c
+@@ -437,12 +437,15 @@ static VVCFrame *generate_missing_ref(VVCContext *s, VVCFrameContext *fc, int po
+     return frame;
+ }
+ 
+-#define CHECK_MAX(d) (frame->ref_##d * frame->sps->r->sps_pic_##d##_max_in_luma_samples >= ref->ref_##d * (frame->pps->r->pps_pic_##d##_in_luma_samples - max))
++#define CHECK_MAX(d) ((int64_t)frame->ref_##d * frame->sps->r->sps_pic_##d##_max_in_luma_samples >= (int64_t)ref->ref_##d * (frame->pps->r->pps_pic_##d##_in_luma_samples - max))
+ #define CHECK_SAMPLES(d) (frame->pps->r->pps_pic_##d##_in_luma_samples == ref->pps->r->pps_pic_##d##_in_luma_samples)
+ static int check_candidate_ref(const VVCFrame *frame, const VVCRefPic *refp)
+ {
+     const VVCFrame *ref = refp->ref;
+ 
++    if (ref->sps != frame->sps)
++        return 0;
++
+     if (refp->is_scaled) {
+         const int max = FFMAX(8, frame->sps->min_cb_size_y);
+         return frame->ref_width * 2 >= ref->ref_width &&
+@@ -454,7 +457,7 @@ static int check_candidate_ref(const VVCFrame *frame, const VVCRefPic *refp)
+     return CHECK_SAMPLES(width) && CHECK_SAMPLES(height);
+ }
+ 
+-#define RPR_SCALE(f) (((ref->f << 14) + (fc->ref->f >> 1)) / fc->ref->f)
++#define RPR_SCALE(f) ((((int64_t)ref->f << 14) + (fc->ref->f >> 1)) / fc->ref->f)
+ /* add a reference with the given poc to the list and mark it as used in DPB */
+ static int add_candidate_ref(VVCContext *s, VVCFrameContext *fc, RefPicList *list,
+                              int poc, int ref_flag, uint8_t use_msb)
+diff --git a/libavcodec/vvc/thread.c b/libavcodec/vvc/thread.c
+index 77269ba65d..8b80ee4577 100644
+--- a/libavcodec/vvc/thread.c
++++ b/libavcodec/vvc/thread.c
+@@ -233,11 +233,10 @@ static void frame_thread_add_score(VVCContext *s, VVCFrameThread *ft,
+ 
+ static void sheduled_done(VVCFrameThread *ft, atomic_int *scheduled)
+ {
+-    if (atomic_fetch_sub(scheduled, 1) == 1) {
+-        ff_mutex_lock(&ft->lock);
++    ff_mutex_lock(&ft->lock);
++    if (atomic_fetch_sub(scheduled, 1) == 1)
+         ff_cond_signal(&ft->cond);
+-        ff_mutex_unlock(&ft->lock);
+-    }
++    ff_mutex_unlock(&ft->lock);
+ }
+ 
+ static void progress_done(VVCProgressListener *_l, const int type)
+diff --git a/libavcodec/ws-snd1.c b/libavcodec/ws-snd1.c
+index 0e97ef2165..2c117b4e6e 100644
+--- a/libavcodec/ws-snd1.c
++++ b/libavcodec/ws-snd1.c
+@@ -44,6 +44,11 @@ static const int8_t ws_adpcm_4bit[] = {
+ 
+ static av_cold int ws_snd_decode_init(AVCodecContext *avctx)
+ {
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate: %d\n", avctx->sample_rate);
++        return AVERROR(EINVAL);
++    }
++
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_U8;
+diff --git a/libavformat/av1dec.c b/libavformat/av1dec.c
+index 0a81db4ef0..3da5541914 100644
+--- a/libavformat/av1dec.c
++++ b/libavformat/av1dec.c
+@@ -225,9 +225,18 @@ static int annexb_read_packet(AVFormatContext *s, AVPacket *pkt)
+ {
+     AV1DemuxContext *const c = s->priv_data;
+     uint32_t obu_unit_size;
+-    int64_t pos = c->pos;
++    int64_t pos;
+     int ret, len;
+ 
++    if (s->io_repositioned) {
++        av_bsf_flush(c->bsf);
++        c->temporal_unit_size = 0;
++        c->frame_unit_size = 0;
++        c->pos = avio_tell(s->pb);
++        s->io_repositioned = 0;
++    }
++    pos = c->pos;
++
+ retry:
+     if (avio_feof(s->pb)) {
+         if (c->temporal_unit_size || c->frame_unit_size)
+@@ -293,7 +302,7 @@ const FFInputFormat ff_av1_demuxer = {
+     .p.name         = "av1",
+     .p.long_name    = NULL_IF_CONFIG_SMALL("AV1 Annex B"),
+     .p.extensions   = "obu",
+-    .p.flags        = AVFMT_GENERIC_INDEX | AVFMT_NOTIMESTAMPS,
++    .p.flags        = AVFMT_GENERIC_INDEX | AVFMT_NO_BYTE_SEEK | AVFMT_NOTIMESTAMPS,
+     .p.priv_class   = &av1_demuxer_class,
+     .priv_data_size = sizeof(AV1DemuxContext),
+     .flags_internal = FF_INFMT_FLAG_INIT_CLEANUP,
+diff --git a/libavformat/cafdec.c b/libavformat/cafdec.c
+index fae4d7db5e..2968380915 100644
+--- a/libavformat/cafdec.c
++++ b/libavformat/cafdec.c
+@@ -128,7 +128,7 @@ static int read_kuki_chunk(AVFormatContext *s, int64_t size)
+         /* The magic cookie format for AAC is an mp4 esds atom.
+            The lavc AAC decoder requires the data from the codec specific
+            description as extradata input. */
+-        int strt, skip;
++        int64_t strt, skip;
+ 
+         strt = avio_tell(pb);
+         ff_mov_read_esds(s, pb);
+@@ -265,7 +265,7 @@ static int read_pakt_chunk(AVFormatContext *s, int64_t size)
+     CafContext *caf   = s->priv_data;
+     int64_t pos = 0, ccount, num_packets;
+     unsigned priming;
+-    int i;
++    int i, nb_frames = caf->frames_per_packet;
+     int ret;
+ 
+     ccount = avio_tell(pb);
+@@ -277,7 +277,9 @@ static int read_pakt_chunk(AVFormatContext *s, int64_t size)
+     st->nb_frames  = avio_rb64(pb); /* valid frames */
+     priming        = avio_rb32(pb); /* priming frames */
+     caf->remainder = avio_rb32(pb); /* remainder frames */
+-    if (st->nb_frames < 0 || INT64_MAX - priming - caf->remainder < st->nb_frames)
++    /* both are SInt32 */
++    if (priming > INT32_MAX || caf->remainder > INT32_MAX ||
++        st->nb_frames < 0 || INT64_MAX - priming - caf->remainder < st->nb_frames)
+         return AVERROR_INVALIDDATA;
+ 
+     caf->frame_cnt = -(int64_t)priming;
+@@ -292,7 +294,14 @@ static int read_pakt_chunk(AVFormatContext *s, int64_t size)
+         if (!num_packets) {
+             if (caf->data_size < 0)
+                 return AVERROR_INVALIDDATA;
+-            num_packets = caf->data_size / caf->bytes_per_packet;
++            if (caf->data_size)
++                num_packets = caf->data_size / caf->bytes_per_packet;
++            else /* no data chunk yet */
++                num_packets = st->nb_frames / caf->frames_per_packet +
++                              !!(st->nb_frames % caf->frames_per_packet);
++            if (num_packets > INT64_MAX / FFMAX(caf->bytes_per_packet,
++                                                caf->frames_per_packet))
++                return AVERROR_INVALIDDATA;
+         }
+         st->duration = caf->frames_per_packet * num_packets - priming;
+         pos          = caf-> bytes_per_packet * num_packets;
+@@ -305,12 +314,20 @@ static int read_pakt_chunk(AVFormatContext *s, int64_t size)
+             if (ret < 0)
+                 return ret;
+             pos += caf->bytes_per_packet ? caf->bytes_per_packet : ff_mp4_read_descr_len(pb);
+-            st->duration += caf->frames_per_packet ? caf->frames_per_packet : ff_mp4_read_descr_len(pb);
++            nb_frames = caf->frames_per_packet ? caf->frames_per_packet : ff_mp4_read_descr_len(pb);
++            st->duration += nb_frames;
+         }
+     }
+-    st->duration -= caf->remainder;
+-    if (st->duration < 0)
++    if (st->duration < caf->remainder)
+         return AVERROR_INVALIDDATA;
++    /* remainder frames are discarded from the last packet, so they cannot
++     * exceed the last packet's frame count; ignore impossible values rather
++     * than rejecting files with bad muxer accounting */
++    if (caf->remainder > nb_frames) {
++        av_log(s, AV_LOG_WARNING, "Ignoring remainder larger than the last packet\n");
++        caf->remainder = 0;
++    }
++    st->duration -= caf->remainder;
+ 
+     if (avio_tell(pb) - ccount > size || size > INT64_MAX - ccount) {
+         av_log(s, AV_LOG_ERROR, "error reading packet table\n");
+@@ -386,6 +403,8 @@ static int read_header(AVFormatContext *s)
+ 
+         switch (tag) {
+         case MKBETAG('d','a','t','a'):
++            if (size < 4 && size != -1)
++                return AVERROR_INVALIDDATA;
+             avio_skip(pb, 4); /* edit count */
+             caf->data_start = avio_tell(pb);
+             caf->data_size  = size < 0 ? -1 : size - 4;
+@@ -431,7 +450,9 @@ static int read_header(AVFormatContext *s)
+             break;
+         }
+ 
+-        if (size > 0 && (pb->seekable & AVIO_SEEKABLE_NORMAL)) {
++        /* skip the rest of the chunk, without skipping data on pipes */
++        if (size > 0 && (tag != MKBETAG('d','a','t','a') ||
++                         (pb->seekable & AVIO_SEEKABLE_NORMAL))) {
+             if (pos > INT64_MAX - size)
+                 return AVERROR_INVALIDDATA;
+             avio_seek(pb, pos + size, SEEK_SET);
+@@ -488,7 +509,7 @@ static int read_packet(AVFormatContext *s, AVPacket *pkt)
+         return AVERROR_EOF;
+ 
+     /* don't read past end of data chunk */
+-    if (caf->data_size > 0) {
++    if (caf->data_size >= 0) {
+         left = (caf->data_start + caf->data_size) - avio_tell(pb);
+         if (!left)
+             return AVERROR_EOF;
+@@ -563,9 +584,16 @@ static int read_seek(AVFormatContext *s, int stream_index,
+ 
+     if (caf->frames_per_packet > 0 && caf->bytes_per_packet > 0) {
+         /* calculate new byte position based on target frame position */
+-        pos = caf->bytes_per_packet * (timestamp / caf->frames_per_packet);
+-        if (caf->data_size > 0)
+-            pos = FFMIN(pos, caf->data_size);
++        int64_t limit = caf->data_size >= 0 ? caf->data_size : INT64_MAX;
++
++        packet_cnt = timestamp / caf->frames_per_packet;
++        if (packet_cnt > limit / caf->bytes_per_packet) {
++            if (caf->data_size < 0)
++                return -1;
++            pos = limit;
++        } else {
++            pos = packet_cnt * caf->bytes_per_packet;
++        }
+         packet_cnt = pos / caf->bytes_per_packet;
+         frame_cnt  = caf->frames_per_packet * packet_cnt - st->codecpar->initial_padding;
+     } else if (sti->nb_index_entries) {
+@@ -578,6 +606,8 @@ static int read_seek(AVFormatContext *s, int stream_index,
+         return -1;
+     }
+ 
++    if (pos > INT64_MAX - caf->data_start)
++        return -1;
+     if (avio_seek(s->pb, pos + caf->data_start, SEEK_SET) < 0)
+         return -1;
+ 
+diff --git a/libavformat/http.c b/libavformat/http.c
+index 04ed992070..9c0541fd5c 100644
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -1839,8 +1839,14 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+             int err;
+ 
+             do {
+-                if ((err = http_get_line(s, line, sizeof(line))) < 0)
++                if ((err = http_get_line(s, line, sizeof(line))) < 0) {
++                    /* The peer closed before the next chunk header. That
++                     * includes a missing terminating 0 chunk, so a clean
++                     * TCP close is not a complete chunked message. */
++                    if (err == AVERROR_EOF)
++                        return AVERROR(EIO);
+                     return err;
++                }
+             } while (!*line);    /* skip CR LF from last chunk */
+ 
+             s->chunksize = strtoull(line, NULL, 16);
+@@ -1853,11 +1859,11 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+                 /* a partial reply that ends at its range end is continued */
+                 int more = s->range_end && s->off == s->range_end &&
+                            s->range_end < requested_end(s);
++                do {
++                    if ((err = http_get_line(s, line, sizeof(line))) < 0)
++                        return err == AVERROR_EOF ? AVERROR(EIO) : err;
++                } while (*line);
+                 if (s->multiple_requests) {
+-                    do {
+-                        if ((err = http_get_line(s, line, sizeof(line))) < 0)
+-                            return err;
+-                    } while (*line);
+                     s->chunkend = !more;
+                 } else {
+                     av_log(h, AV_LOG_DEBUG, "Last chunk received, closing conn\n");
+@@ -1889,8 +1895,18 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+         if (s->off == target_end && target_end < file_end)
+             return AVERROR(EAGAIN); /* reached end of content range */
+         len = ffurl_read(s->hd, buf, size);
++        /* A chunk body that stops short of its declared size is not a
++         * clean end, even when the resource length is unknown. */
++        if (s->chunksize != UINT64_MAX && s->chunksize > 0 &&
++            (!len || len == AVERROR_EOF)) {
++            av_log(h, AV_LOG_ERROR,
++                   "Chunked encoding ended %"PRIu64" bytes early\n",
++                   s->chunksize);
++            return AVERROR(EIO);
++        }
+         if ((!len || len == AVERROR_EOF) &&
+-            (!s->willclose || s->chunksize == UINT64_MAX) && s->off < target_end) {
++            (!s->willclose || s->chunksize == UINT64_MAX) &&
++            target_end != UINT64_MAX && s->off < target_end) {
+             av_log(h, AV_LOG_ERROR,
+                    "Stream ends prematurely at %"PRIu64", should be %"PRIu64"\n",
+                    s->off, target_end
+@@ -1970,8 +1986,11 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+     if (s->end_of_resource)
+         return AVERROR_EOF;
+ 
+-    if (!s->hd)
+-        return s->off < requested_end(s) ? AVERROR(EIO) : AVERROR_EOF;
++    if (!s->hd) {
++        uint64_t file_end = requested_end(s);
++        return file_end != UINT64_MAX && s->off < file_end
++               ? AVERROR(EIO) : AVERROR_EOF;
++    }
+ 
+     if (s->end_chunked_post && !s->end_header) {
+         err = http_read_header(h);
+@@ -1989,7 +2008,11 @@ retry:
+     while (read_ret < 0) {
+         uint64_t target = h->is_streamed ? 0 : s->off;
+         uint64_t file_end = requested_end(s);
+-        bool is_premature = file_end > 0 && s->off < file_end;
++        /* Unknown length: a clean close is EOF. A transport error still
++         * means bytes are missing, so reconnect can recover them. */
++        bool is_premature = file_end > 0 && s->off < file_end &&
++                            (file_end != UINT64_MAX ||
++                             read_ret != AVERROR_EOF);
+ 
+         if (read_ret == AVERROR_EXIT)
+             break;
+@@ -2033,7 +2056,17 @@ retry:
+         reconnect_delay = 1 + 2*reconnect_delay;
+         conn_attempts++;
+         seek_ret = http_seek_internal(h, target, SEEK_SET, 1);
+-        if (seek_ret >= 0 && seek_ret != target) {
++        /* A failed reopen restored the old connection. Keep the reopen error
++         * instead of reading old_hd (which would turn e.g. HTTP 503 into EOF),
++         * and map a headerless EOF to EIO so unknown-length streams still
++         * spend the remaining retry budget. */
++        if (seek_ret < 0) {
++            if (seek_ret == AVERROR_EXIT || seek_ret == AVERROR(EAGAIN))
++                return (int)seek_ret;
++            read_ret = seek_ret == AVERROR_EOF ? AVERROR(EIO) : (int)seek_ret;
++            continue;
++        }
++        if (seek_ret != target) {
+             ffurl_closep(&s->hd);
+             av_log(h, AV_LOG_ERROR, "Failed to reconnect at %"PRIu64".\n", target);
+             return read_ret;
+diff --git a/libavformat/lcevc.c b/libavformat/lcevc.c
+index 8328e78b12..dd2b284830 100644
+--- a/libavformat/lcevc.c
++++ b/libavformat/lcevc.c
+@@ -83,7 +83,7 @@ static int write_nalu(LCEVCDecoderConfigurationRecord *lvcc, AVIOContext *pb,
+         }
+ 
+         switch (payload_type) {
+-        case 0:
++        case LCEVC_PAYLOAD_TYPE_SEQUENCE_CONFIG:
+             if (sc)
+                 break;
+ 
+@@ -95,7 +95,7 @@ static int write_nalu(LCEVCDecoderConfigurationRecord *lvcc, AVIOContext *pb,
+             nalu_length += raw_block_size;
+             sc = 1;
+             break;
+-        case 1: {
++        case LCEVC_PAYLOAD_TYPE_GLOBAL_CONFIG: {
+             int resolution_type, bit_depth;
+ 
+             if (gc)
+@@ -127,10 +127,10 @@ static int write_nalu(LCEVCDecoderConfigurationRecord *lvcc, AVIOContext *pb,
+                 tile_dimensions_type = get_bits(&gb, 2);
+                 skip_bits(&gb, 4);
+                 if (lvcc->processed_planes_type_flag)
+-                    skip_bits(&gb, 4);
++                    skip_bits(&gb, 8);
+                 if (temporal_step_width_modifier_signalled_flag)
+                     skip_bits(&gb, 8);
+-                if (upsample_type)
++                if (upsample_type == 4)
+                     skip_bits_long(&gb, 64);
+                 if (level1_filtering_signalled_flag)
+                     skip_bits(&gb, 8);
+@@ -152,7 +152,7 @@ static int write_nalu(LCEVCDecoderConfigurationRecord *lvcc, AVIOContext *pb,
+             gc = 1;
+             break;
+         }
+-        case 2: {
++        case LCEVC_PAYLOAD_TYPE_PICTURE_CONFIG: {
+             int no_enhancement_bit_flag = get_bits1(&gb);
+ 
+             skip_bits(&gb, 4);
+@@ -165,7 +165,7 @@ static int write_nalu(LCEVCDecoderConfigurationRecord *lvcc, AVIOContext *pb,
+             lvcc->field_type_bit_flag = lvcc->picture_type_bit_flag ? get_bits1(&gb) : 0;
+             break;
+         }
+-        case 5:
++        case LCEVC_PAYLOAD_TYPE_ADDITIONAL_INFO:
+             avio_write(pb, raw_gbc.buffer, raw_block_size);
+             nalu_length += raw_block_size;
+             break;
+diff --git a/libavformat/librist.c b/libavformat/librist.c
+index 3c4b5e3e5b..2061b98dbc 100644
+--- a/libavformat/librist.c
++++ b/libavformat/librist.c
+@@ -117,7 +117,10 @@ static int librist_close(URLContext *h)
+         ret = rist_destroy(s->ctx);
+     s->ctx = NULL;
+ 
+-    return risterr2ret(ret);
++    if (ret < 0)
++        return risterr2ret(ret);
++
++    return 0;
+ }
+ 
+ static int librist_open(URLContext *h, const char *uri, int flags)
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index 4aeb80a5ca..dca9bf5a28 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -4747,10 +4747,11 @@ static void mov_fix_index(MOVContext *mov, AVStream *st)
+                     }
+                 }
+             } else {
++                int64_t pts = av_sat_add64(edit_list_dts_counter, curr_ctts + msc->dts_shift);
+                 if (msc->min_corrected_pts < 0) {
+-                    msc->min_corrected_pts = edit_list_dts_counter + curr_ctts + msc->dts_shift;
++                    msc->min_corrected_pts = pts;
+                 } else {
+-                    msc->min_corrected_pts = FFMIN(msc->min_corrected_pts, edit_list_dts_counter + curr_ctts + msc->dts_shift);
++                    msc->min_corrected_pts = FFMIN(msc->min_corrected_pts, pts);
+                 }
+                 if (edit_list_start_encountered == 0) {
+                     edit_list_start_encountered = 1;
+@@ -4780,11 +4781,11 @@ static void mov_fix_index(MOVContext *mov, AVStream *st)
+ 
+             // Only start incrementing DTS in frame_duration amounts, when we encounter a frame in edit list.
+             if (edit_list_start_encountered > 0) {
+-                edit_list_dts_counter = edit_list_dts_counter + frame_duration;
++                edit_list_dts_counter = av_sat_add64(edit_list_dts_counter, frame_duration);
+             }
+ 
+             // Break when found first key frame after edit entry completion
+-            if ((curr_cts + frame_duration >= (edit_list_duration + edit_list_media_time)) &&
++            if ((av_sat_add64(curr_cts, frame_duration) >= (edit_list_duration + edit_list_media_time)) &&
+                 ((flags & AVINDEX_KEYFRAME) || ((st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)))) {
+                 if (msc->ctts_count) {
+                     // If we have CTTS and this is the first keyframe after edit elist,
+@@ -4828,7 +4829,8 @@ truncated:
+     st->start_time = empty_edits_sum_duration;
+ 
+     // Update av stream length, if it ends up shorter than the track's media duration
+-    st->duration = FFMIN(st->duration, edit_list_dts_entry_end - start_dts);
++    int64_t edits_duration = av_sat_sub64(edit_list_dts_entry_end, start_dts);
++    st->duration = FFMIN(st->duration, edits_duration);
+     st->codecpar->initial_padding = sti->skip_samples;
+ 
+     // Free the old index and the old CTTS structures
+diff --git a/libavformat/tls_securetransport.c b/libavformat/tls_securetransport.c
+index 01965439e9..45732ee299 100644
+--- a/libavformat/tls_securetransport.c
++++ b/libavformat/tls_securetransport.c
+@@ -365,11 +365,14 @@ static int map_ssl_error(OSStatus status, size_t processed)
+ static int tls_read(URLContext *h, uint8_t *buf, int size)
+ {
+     TLSContext *c = h->priv_data;
++    URLContext *uc = c->tls_shared.tcp;
+     size_t available = 0, processed = 0;
+     int ret;
+     SSLGetBufferedReadSize(c->ssl_context, &available);
+     if (available)
+         size = FFMIN(available, size);
++    uc->flags &= ~AVIO_FLAG_NONBLOCK;
++    uc->flags |= h->flags & AVIO_FLAG_NONBLOCK;
+     ret = SSLRead(c->ssl_context, buf, size, &processed);
+     ret = map_ssl_error(ret, processed);
+     if (ret > 0)
+@@ -382,8 +385,12 @@ static int tls_read(URLContext *h, uint8_t *buf, int size)
+ static int tls_write(URLContext *h, const uint8_t *buf, int size)
+ {
+     TLSContext *c = h->priv_data;
++    URLContext *uc = c->tls_shared.tcp;
+     size_t processed = 0;
+-    int ret = SSLWrite(c->ssl_context, buf, size, &processed);
++    int ret;
++    uc->flags &= ~AVIO_FLAG_NONBLOCK;
++    uc->flags |= h->flags & AVIO_FLAG_NONBLOCK;
++    ret = SSLWrite(c->ssl_context, buf, size, &processed);
+     ret = map_ssl_error(ret, processed);
+     if (ret > 0)
+         return ret;
+diff --git a/libavutil/aarch64/crc.S b/libavutil/aarch64/crc.S
+index 1dc02c7d86..bc505c6491 100644
+--- a/libavutil/aarch64/crc.S
++++ b/libavutil/aarch64/crc.S
+@@ -4,19 +4,19 @@
+  *
+  * This file is part of FFmpeg.
+  *
+- * FFmpeg is free software; you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation; either version 2 of the License, or
+- * (at your option) any later version.
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
+  *
+  * FFmpeg is distributed in the hope that it will be useful,
+  * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
+  *
+- * You should have received a copy of the GNU General Public License along
+- * with FFmpeg; if not, write to the Free Software Foundation, Inc.,
+- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
+ #include "asm.S"
+diff --git a/libavutil/eval.c b/libavutil/eval.c
+index 9b5ad21849..a62b9c50ce 100644
+--- a/libavutil/eval.c
++++ b/libavutil/eval.c
+@@ -256,19 +256,19 @@ static double eval_expr(Parser *p, AVExpr *e)
+ 
+         case e_random: {
+             COMPUTE_NEXT_RANDOM();
+-            return r * (1.0/UINT64_MAX);
++            return e->value * r * (1.0/UINT64_MAX);
+         }
+         case e_randomi: {
+             double min = eval_expr(p, e->param[1]);
+             double max = eval_expr(p, e->param[2]);
+             COMPUTE_NEXT_RANDOM();
+-            return min + (max - min) * r / UINT64_MAX;
++            return e->value * (min + (max - min) * r / UINT64_MAX);
+         }
+         case e_while: {
+             double d = NAN;
+             while (eval_expr(p, e->param[0]))
+                 d=eval_expr(p, e->param[1]);
+-            return d;
++            return e->value * d;
+         }
+         case e_taylor: {
+             double t = 1, d = 0, v;
+@@ -286,7 +286,7 @@ static double eval_expr(Parser *p, AVExpr *e)
+                 t *= x / (i+1);
+             }
+             p->var[id] = var0;
+-            return d;
++            return e->value * d;
+         }
+         case e_root: {
+             int i, j;
+@@ -328,7 +328,7 @@ static double eval_expr(Parser *p, AVExpr *e)
+                 }
+             }
+             p->var[0] = var0;
+-            return -low_v<high_v ? low : high;
++            return e->value * (-low_v<high_v ? low : high);
+         }
+         default: {
+             double d = eval_expr(p, e->param[0]);
+diff --git a/libavutil/tests/eval.c b/libavutil/tests/eval.c
+index c81aeb9ee7..0da4dcbb55 100644
+--- a/libavutil/tests/eval.c
++++ b/libavutil/tests/eval.c
+@@ -125,6 +125,11 @@ int main(int argc, char **argv)
+         "root(sin(ld(0))-1, 2)",
+         "root(sin(ld(0))+6+sin(ld(0)/12)-log(ld(0)), 100)",
+         "7000000B*random(0)",
++        "-taylor(1, 1)",
++        "100-root(ld(0)-3, 10)",
++        "st(0, 0); 100-while(lt(ld(0), 3), st(0, ld(0)+1)*2)",
++        "st(0, 42); st(1, random(0)); st(0, 42); ld(1)-random(0)",
++        "st(0, 42); 100-randomi(0, 10, 20)",
+         "squish(2)",
+         "-squish(2)",
+         "gauss(0.1)",
+diff --git a/libswscale/output.c b/libswscale/output.c
+index b2e26f7048..78e7688562 100644
+--- a/libswscale/output.c
++++ b/libswscale/output.c
+@@ -1664,10 +1664,10 @@ YUV2PACKED16WRAPPER(yuv2, rgba64_full, bgrx64le_full, AV_PIX_FMT_BGRA64, LE, 0,
+  * correct RGB values into the destination buffer.
+  */
+ static av_always_inline void
+-yuv2rgb_write(uint8_t *_dest, int i, int dstW, int Y1, int Y2,
++yuv2rgb_write(SwsInternal *c, uint8_t *_dest, int i, int dstW, int Y1, int Y2,
+               unsigned A1, unsigned A2,
+               const void *_r, const void *_g, const void *_b, int y,
+-              enum AVPixelFormat target, int hasAlpha)
++              enum AVPixelFormat target, int hasAlpha, int direct_lut)
+ {
+     if (target == AV_PIX_FMT_ARGB || target == AV_PIX_FMT_RGBA ||
+         target == AV_PIX_FMT_ABGR || target == AV_PIX_FMT_BGRA) {
+@@ -1675,27 +1675,36 @@ yuv2rgb_write(uint8_t *_dest, int i, int dstW, int Y1, int Y2,
+         const uint32_t *r = (const uint32_t *) _r;
+         const uint32_t *g = (const uint32_t *) _g;
+         const uint32_t *b = (const uint32_t *) _b;
++        uint32_t rgb1, rgb2;
++
++        if (direct_lut || ff_yuv2rgb_luma_safe(c, Y1, Y2)) {
++            rgb1 = r[Y1] + g[Y1] + b[Y1];
++            rgb2 = r[Y2] + g[Y2] + b[Y2];
++        } else {
++            rgb1 = ff_yuv2rgb32_pixel(c, r, g, b, Y1);
++            rgb2 = ff_yuv2rgb32_pixel(c, r, g, b, Y2);
++        }
+ 
+ #if CONFIG_SMALL
+         int sh = hasAlpha ? ((target == AV_PIX_FMT_RGB32_1 || target == AV_PIX_FMT_BGR32_1) ? 0 : 24) : 0;
+ 
+-        dest[i * 2 + 0] = r[Y1] + g[Y1] + b[Y1] + (hasAlpha ? A1 << sh : 0);
+-        dest[i * 2 + 1] = r[Y2] + g[Y2] + b[Y2] + (hasAlpha ? A2 << sh : 0);
++        dest[i * 2 + 0] = rgb1 + (hasAlpha ? (uint32_t)A1 << sh : 0);
++        dest[i * 2 + 1] = rgb2 + (hasAlpha ? (uint32_t)A2 << sh : 0);
+ #else
+         if (hasAlpha) {
+             int sh = (target == AV_PIX_FMT_RGB32_1 || target == AV_PIX_FMT_BGR32_1) ? 0 : 24;
+ 
+-            av_assert2((((r[Y1] + g[Y1] + b[Y1]) >> sh) & 0xFF) == 0);
+-            dest[i * 2 + 0] = r[Y1] + g[Y1] + b[Y1] + (A1 << sh);
+-            dest[i * 2 + 1] = r[Y2] + g[Y2] + b[Y2] + (A2 << sh);
++            av_assert2(((rgb1 >> sh) & 0xFF) == 0);
++            dest[i * 2 + 0] = rgb1 + ((uint32_t)A1 << sh);
++            dest[i * 2 + 1] = rgb2 + ((uint32_t)A2 << sh);
+         } else {
+ #if defined(ASSERT_LEVEL) && ASSERT_LEVEL > 1
+             int sh = (target == AV_PIX_FMT_RGB32_1 || target == AV_PIX_FMT_BGR32_1) ? 0 : 24;
+ 
+-            av_assert2((((r[Y1] + g[Y1] + b[Y1]) >> sh) & 0xFF) == 0xFF);
++            av_assert2(((rgb1 >> sh) & 0xFF) == 0xFF);
+ #endif
+-            dest[i * 2 + 0] = r[Y1] + g[Y1] + b[Y1];
+-            dest[i * 2 + 1] = r[Y2] + g[Y2] + b[Y2];
++            dest[i * 2 + 0] = rgb1;
++            dest[i * 2 + 1] = rgb2;
+         }
+ #endif
+     } else if (target == AV_PIX_FMT_RGB24 || target == AV_PIX_FMT_BGR24) {
+@@ -1707,12 +1716,21 @@ yuv2rgb_write(uint8_t *_dest, int i, int dstW, int Y1, int Y2,
+ #define r_b ((target == AV_PIX_FMT_RGB24) ? r : b)
+ #define b_r ((target == AV_PIX_FMT_RGB24) ? b : r)
+ 
+-        dest[i * 6 + 0] = r_b[Y1];
+-        dest[i * 6 + 1] =   g[Y1];
+-        dest[i * 6 + 2] = b_r[Y1];
+-        dest[i * 6 + 3] = r_b[Y2];
+-        dest[i * 6 + 4] =   g[Y2];
+-        dest[i * 6 + 5] = b_r[Y2];
++        if (direct_lut || ff_yuv2rgb_luma_safe(c, Y1, Y2)) {
++            dest[i * 6 + 0] = r_b[Y1];
++            dest[i * 6 + 1] =   g[Y1];
++            dest[i * 6 + 2] = b_r[Y1];
++            dest[i * 6 + 3] = r_b[Y2];
++            dest[i * 6 + 4] =   g[Y2];
++            dest[i * 6 + 5] = b_r[Y2];
++        } else {
++            dest[i * 6 + 0] = ff_yuv2rgb8_lookup(c, r_b, 0, Y1);
++            dest[i * 6 + 1] = ff_yuv2rgb8_lookup(c,   g, 0, Y1);
++            dest[i * 6 + 2] = ff_yuv2rgb8_lookup(c, b_r, 0, Y1);
++            dest[i * 6 + 3] = ff_yuv2rgb8_lookup(c, r_b, 0, Y2);
++            dest[i * 6 + 4] = ff_yuv2rgb8_lookup(c,   g, 0, Y2);
++            dest[i * 6 + 5] = ff_yuv2rgb8_lookup(c, b_r, 0, Y2);
++        }
+ #undef r_b
+ #undef b_r
+     } else if (target == AV_PIX_FMT_RGB565 || target == AV_PIX_FMT_BGR565 ||
+@@ -1747,18 +1765,29 @@ yuv2rgb_write(uint8_t *_dest, int i, int dstW, int Y1, int Y2,
+             db2 = ff_dither_4x4_16[(y & 3) ^ 3][1];
+         }
+ 
+-        dest[i * 2 + 0] = r[Y1 + dr1] + g[Y1 + dg1] + b[Y1 + db1];
+         /* these formats have no full chroma interpolation and so are
+          * output in pairs for odd widths too */
+-        if (i * 2 + 1 < dstW)
+-            dest[i * 2 + 1] = r[Y2 + dr2] + g[Y2 + dg2] + b[Y2 + db2];
++        if (direct_lut || ff_yuv2rgb_luma_safe(c, Y1, Y2)) {
++            dest[i * 2 + 0] = r[Y1 + dr1] + g[Y1 + dg1] + b[Y1 + db1];
++            if (i * 2 + 1 < dstW)
++                dest[i * 2 + 1] = r[Y2 + dr2] + g[Y2 + dg2] + b[Y2 + db2];
++        } else {
++            dest[i * 2 + 0] = ff_yuv2rgb16_pixel(c, r, g, b, Y1, dr1, dg1, db1);
++            if (i * 2 + 1 < dstW)
++                dest[i * 2 + 1] = ff_yuv2rgb16_pixel(c, r, g, b, Y2, dr2, dg2, db2);
++        }
+     } else if (target == AV_PIX_FMT_X2RGB10 || target == AV_PIX_FMT_X2BGR10) {
+         uint32_t *dest = (uint32_t *) _dest;
+         const uint32_t *r = (const uint32_t *) _r;
+         const uint32_t *g = (const uint32_t *) _g;
+         const uint32_t *b = (const uint32_t *) _b;
+-        dest[i * 2 + 0] = r[Y1] + g[Y1] + b[Y1];
+-        dest[i * 2 + 1] = r[Y2] + g[Y2] + b[Y2];
++        if (direct_lut || ff_yuv2rgb_luma_safe(c, Y1, Y2)) {
++            dest[i * 2 + 0] = r[Y1] + g[Y1] + b[Y1];
++            dest[i * 2 + 1] = r[Y2] + g[Y2] + b[Y2];
++        } else {
++            dest[i * 2 + 0] = ff_yuv2rgb32_pixel(c, r, g, b, Y1);
++            dest[i * 2 + 1] = ff_yuv2rgb32_pixel(c, r, g, b, Y2);
++        }
+     } else /* 8/4 bits */ {
+         uint8_t *dest = (uint8_t *) _dest;
+         const uint8_t *r = (const uint8_t *) _r;
+@@ -1783,22 +1812,57 @@ yuv2rgb_write(uint8_t *_dest, int i, int dstW, int Y1, int Y2,
+         }
+ 
+         if (target == AV_PIX_FMT_RGB4 || target == AV_PIX_FMT_BGR4) {
+-            dest[i] = r[Y1 + dr1] + g[Y1 + dg1] + b[Y1 + db1] +
+-                    ((r[Y2 + dr2] + g[Y2 + dg2] + b[Y2 + db2]) << 4);
+-        } else {
++            if (direct_lut || ff_yuv2rgb_luma_safe(c, Y1, Y2)) {
++                dest[i] = r[Y1 + dr1] + g[Y1 + dg1] + b[Y1 + db1] +
++                          ((r[Y2 + dr2] + g[Y2 + dg2] + b[Y2 + db2]) << 4);
++            } else {
++                dest[i] = ff_yuv2rgb8_pixel(c, r, g, b, Y1, dr1, dg1, db1) +
++                         (ff_yuv2rgb8_pixel(c, r, g, b, Y2, dr2, dg2, db2) << 4);
++            }
++        } else if (direct_lut || ff_yuv2rgb_luma_safe(c, Y1, Y2)) {
+             dest[i * 2 + 0] = r[Y1 + dr1] + g[Y1 + dg1] + b[Y1 + db1];
+             dest[i * 2 + 1] = r[Y2 + dr2] + g[Y2 + dg2] + b[Y2 + db2];
++        } else {
++            dest[i * 2 + 0] = ff_yuv2rgb8_pixel(c, r, g, b, Y1, dr1, dg1, db1);
++            dest[i * 2 + 1] = ff_yuv2rgb8_pixel(c, r, g, b, Y2, dr2, dg2, db2);
+         }
+     }
+ }
+ 
+ static av_always_inline void
+-yuv2rgb_X_c_template(SwsInternal *c, const int16_t *lumFilter,
+-                     const int16_t **lumSrc, int lumFilterSize,
+-                     const int16_t *chrFilter, const int16_t **chrUSrc,
+-                     const int16_t **chrVSrc, int chrFilterSize,
+-                     const int16_t **alpSrc, uint8_t *dest, int dstW,
+-                     int y, enum AVPixelFormat target, int hasAlpha)
++yuv2rgb_clip_inputs(int *Y1, int *Y2, int *U, int *V)
++{
++    if ((unsigned)(*U + YUVRGB_TABLE_HEADROOM) >= 256 + 2 * YUVRGB_TABLE_HEADROOM)
++        *U = av_clip(*U, -YUVRGB_TABLE_HEADROOM, 255 + YUVRGB_TABLE_HEADROOM);
++    if ((unsigned)(*V + YUVRGB_TABLE_HEADROOM) >= 256 + 2 * YUVRGB_TABLE_HEADROOM)
++        *V = av_clip(*V, -YUVRGB_TABLE_HEADROOM, 255 + YUVRGB_TABLE_HEADROOM);
++    if ((unsigned)(*Y1 + YUVRGB_TABLE_LUMA_HEADROOM) >= 256 + 2 * YUVRGB_TABLE_LUMA_HEADROOM)
++        *Y1 = av_clip(*Y1, -YUVRGB_TABLE_LUMA_HEADROOM, 255 + YUVRGB_TABLE_LUMA_HEADROOM);
++    if ((unsigned)(*Y2 + YUVRGB_TABLE_LUMA_HEADROOM) >= 256 + 2 * YUVRGB_TABLE_LUMA_HEADROOM)
++        *Y2 = av_clip(*Y2, -YUVRGB_TABLE_LUMA_HEADROOM, 255 + YUVRGB_TABLE_LUMA_HEADROOM);
++}
++
++/* Each input sample is int16_t. If sum(abs(tap)) is at most
++ * headroom * 16, then the accumulator is bounded by headroom * 2^19
++ * before rounding, and the rounded result stays within headroom. */
++static int yuv2rgb_filter_fits(const int16_t *filter, int size, int headroom)
++{
++    int64_t sum = 0;
++
++    for (int i = 0; i < size; i++)
++        sum += FFABS(filter[i]);
++
++    return sum <= headroom * 16;
++}
++
++static av_always_inline void
++yuv2rgb_X_c_loop(SwsInternal *c, const int16_t *lumFilter,
++                 const int16_t **lumSrc, int lumFilterSize,
++                 const int16_t *chrFilter, const int16_t **chrUSrc,
++                 const int16_t **chrVSrc, int chrFilterSize,
++                 const int16_t **alpSrc, uint8_t *dest, int dstW,
++                 int y, enum AVPixelFormat target, int hasAlpha,
++                 int clip_inputs, int direct_lut)
+ {
+     int i;
+ 
+@@ -1831,27 +1895,52 @@ yuv2rgb_X_c_template(SwsInternal *c, const int16_t *lumFilter,
+             }
+             A1 >>= 19;
+             A2 >>= 19;
+-            if ((A1 | A2) & 0x100) {
++            if ((A1 | A2) & ~0xFF) {
+                 A1 = av_clip_uint8(A1);
+                 A2 = av_clip_uint8(A2);
+             }
+         }
+ 
++        if (clip_inputs)
++            yuv2rgb_clip_inputs(&Y1, &Y2, &U, &V);
+         r =  c->table_rV[V + YUVRGB_TABLE_HEADROOM];
+         g = (c->table_gU[U + YUVRGB_TABLE_HEADROOM] + c->table_gV[V + YUVRGB_TABLE_HEADROOM]);
+         b =  c->table_bU[U + YUVRGB_TABLE_HEADROOM];
+ 
+-        yuv2rgb_write(dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
+-                      r, g, b, y, target, hasAlpha);
++        yuv2rgb_write(c, dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
++                      r, g, b, y, target, hasAlpha, direct_lut);
+     }
+ }
+ 
+ static av_always_inline void
+-yuv2rgb_2_c_template(SwsInternal *c, const int16_t *buf[2],
+-                     const int16_t *ubuf[2], const int16_t *vbuf[2],
+-                     const int16_t *abuf[2], uint8_t *dest, int dstW,
+-                     int yalpha, int uvalpha, int y,
+-                     enum AVPixelFormat target, int hasAlpha)
++yuv2rgb_X_c_template(SwsInternal *c, const int16_t *lumFilter,
++                     const int16_t **lumSrc, int lumFilterSize,
++                     const int16_t *chrFilter, const int16_t **chrUSrc,
++                     const int16_t **chrVSrc, int chrFilterSize,
++                     const int16_t **alpSrc, uint8_t *dest, int dstW,
++                     int y, enum AVPixelFormat target, int hasAlpha)
++{
++    const int clip_inputs =
++        !(yuv2rgb_filter_fits(lumFilter, lumFilterSize, YUVRGB_TABLE_LUMA_HEADROOM) &&
++          yuv2rgb_filter_fits(chrFilter, chrFilterSize, YUVRGB_TABLE_HEADROOM));
++
++    if (!clip_inputs && c->yuv2rgb_all_safe)
++        yuv2rgb_X_c_loop(c, lumFilter, lumSrc, lumFilterSize,
++                         chrFilter, chrUSrc, chrVSrc, chrFilterSize,
++                         alpSrc, dest, dstW, y, target, hasAlpha, 0, 1);
++    else
++        yuv2rgb_X_c_loop(c, lumFilter, lumSrc, lumFilterSize,
++                         chrFilter, chrUSrc, chrVSrc, chrFilterSize,
++                         alpSrc, dest, dstW, y, target, hasAlpha,
++                         clip_inputs, 0);
++}
++
++static av_always_inline void
++yuv2rgb_2_c_loop(SwsInternal *c, const int16_t *buf[2],
++                 const int16_t *ubuf[2], const int16_t *vbuf[2],
++                 const int16_t *abuf[2], uint8_t *dest, int dstW,
++                 int yalpha, int uvalpha, int y,
++                 enum AVPixelFormat target, int hasAlpha, int direct_lut)
+ {
+     const int16_t *buf0  = buf[0],  *buf1  = buf[1],
+                   *ubuf0 = ubuf[0], *ubuf1 = ubuf[1],
+@@ -1881,17 +1970,32 @@ yuv2rgb_2_c_template(SwsInternal *c, const int16_t *buf[2],
+             A2 = av_clip_uint8(A2);
+         }
+ 
+-        yuv2rgb_write(dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
+-                      r, g, b, y, target, hasAlpha);
++        yuv2rgb_write(c, dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
++                      r, g, b, y, target, hasAlpha, direct_lut);
+     }
+ }
+ 
+ static av_always_inline void
+-yuv2rgb_1_c_template(SwsInternal *c, const int16_t *buf0,
++yuv2rgb_2_c_template(SwsInternal *c, const int16_t *buf[2],
+                      const int16_t *ubuf[2], const int16_t *vbuf[2],
+-                     const int16_t *abuf0, uint8_t *dest, int dstW,
+-                     int uvalpha, int y, enum AVPixelFormat target,
+-                     int hasAlpha)
++                     const int16_t *abuf[2], uint8_t *dest, int dstW,
++                     int yalpha, int uvalpha, int y,
++                     enum AVPixelFormat target, int hasAlpha)
++{
++    if (c->yuv2rgb_all_safe)
++        yuv2rgb_2_c_loop(c, buf, ubuf, vbuf, abuf, dest, dstW,
++                         yalpha, uvalpha, y, target, hasAlpha, 1);
++    else
++        yuv2rgb_2_c_loop(c, buf, ubuf, vbuf, abuf, dest, dstW,
++                         yalpha, uvalpha, y, target, hasAlpha, 0);
++}
++
++static av_always_inline void
++yuv2rgb_1_c_loop(SwsInternal *c, const int16_t *buf0,
++                 const int16_t *ubuf[2], const int16_t *vbuf[2],
++                 const int16_t *abuf0, uint8_t *dest, int dstW,
++                 int uvalpha, int y, enum AVPixelFormat target,
++                 int hasAlpha, int direct_lut)
+ {
+     const int16_t *ubuf0 = ubuf[0], *vbuf0 = vbuf[0];
+     int i;
+@@ -1914,8 +2018,8 @@ yuv2rgb_1_c_template(SwsInternal *c, const int16_t *buf0,
+                 A2 = av_clip_uint8(A2);
+             }
+ 
+-            yuv2rgb_write(dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
+-                          r, g, b, y, target, hasAlpha);
++            yuv2rgb_write(c, dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
++                          r, g, b, y, target, hasAlpha, direct_lut);
+         }
+     } else {
+         const int16_t *ubuf1 = ubuf[1], *vbuf1 = vbuf[1];
+@@ -1939,12 +2043,27 @@ yuv2rgb_1_c_template(SwsInternal *c, const int16_t *buf0,
+                 A2 = av_clip_uint8(A2);
+             }
+ 
+-            yuv2rgb_write(dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
+-                          r, g, b, y, target, hasAlpha);
++            yuv2rgb_write(c, dest, i, dstW, Y1, Y2, hasAlpha ? A1 : 0, hasAlpha ? A2 : 0,
++                          r, g, b, y, target, hasAlpha, direct_lut);
+         }
+     }
+ }
+ 
++static av_always_inline void
++yuv2rgb_1_c_template(SwsInternal *c, const int16_t *buf0,
++                     const int16_t *ubuf[2], const int16_t *vbuf[2],
++                     const int16_t *abuf0, uint8_t *dest, int dstW,
++                     int uvalpha, int y, enum AVPixelFormat target,
++                     int hasAlpha)
++{
++    if (c->yuv2rgb_all_safe)
++        yuv2rgb_1_c_loop(c, buf0, ubuf, vbuf, abuf0, dest, dstW,
++                         uvalpha, y, target, hasAlpha, 1);
++    else
++        yuv2rgb_1_c_loop(c, buf0, ubuf, vbuf, abuf0, dest, dstW,
++                         uvalpha, y, target, hasAlpha, 0);
++}
++
+ #define YUV2RGBWRAPPERX(name, base, ext, fmt, hasAlpha) \
+ static void name ## ext ## _X_c(SwsInternal *c, const int16_t *lumFilter, \
+                                 const int16_t **lumSrc, int lumFilterSize, \
+diff --git a/libswscale/swscale_internal.h b/libswscale/swscale_internal.h
+index f3435be1a0..0cb4f179d0 100644
+--- a/libswscale/swscale_internal.h
++++ b/libswscale/swscale_internal.h
+@@ -703,7 +703,85 @@ struct SwsInternal {
+     int is_legacy_init;
+ 
+     FFFramePool frame_pool; /* for sws_scale_frame() data allocations */
++
++    int64_t yuv2rgb_safe_min, yuv2rgb_safe_max;
++    int yuv2rgb_all_safe;
+ };
++
++static av_always_inline int ff_yuv2rgb_luma_safe(const SwsInternal *c,
++                                                 int y1, int y2)
++{
++    return y1 >= c->yuv2rgb_safe_min && y1 <= c->yuv2rgb_safe_max &&
++           y2 >= c->yuv2rgb_safe_min && y2 <= c->yuv2rgb_safe_max;
++}
++
++static av_always_inline int64_t ff_yuv2rgb_table_offset(const SwsInternal *c,
++                                                        const void *table)
++{
++    uintptr_t base = (uintptr_t)c->yuvTable;
++    uintptr_t ptr  = (uintptr_t)table;
++
++    return ptr >= base ? (int64_t)(ptr - base) : -(int64_t)(base - ptr);
++}
++
++/* Chroma shifts the table pointers and the writer adds dithering. Clip the
++ * final lookup to entries initialized in its own color plane. */
++static av_always_inline ptrdiff_t ff_yuv2rgb_plane_index(const SwsInternal *c,
++                                                         const void *table,
++                                                         int elemsize, int plane,
++                                                         int index)
++{
++    const int plane_size = 1024 + 2 * YUVRGB_TABLE_LUMA_HEADROOM;
++    int64_t offset = ff_yuv2rgb_table_offset(c, table) / elemsize -
++                     (int64_t)plane * plane_size;
++
++    return (ptrdiff_t)plane * plane_size +
++           av_clip64(offset + index, 0, plane_size - 1);
++}
++
++static av_always_inline uint8_t ff_yuv2rgb8_lookup(const SwsInternal *c,
++                                                   const uint8_t *table,
++                                                   int plane, int index)
++{
++    return ((const uint8_t *)c->yuvTable)[ff_yuv2rgb_plane_index(c, table, 1, plane, index)];
++}
++
++static av_always_inline uint8_t ff_yuv2rgb8_pixel(const SwsInternal *c,
++                                                  const uint8_t *r,
++                                                  const uint8_t *g,
++                                                  const uint8_t *b,
++                                                  int y, int dr, int dg, int db)
++{
++    return ff_yuv2rgb8_lookup(c, r, 0, y + dr) +
++           ff_yuv2rgb8_lookup(c, g, 1, y + dg) +
++           ff_yuv2rgb8_lookup(c, b, 2, y + db);
++}
++
++static av_always_inline uint16_t ff_yuv2rgb16_pixel(const SwsInternal *c,
++                                                    const uint16_t *r,
++                                                    const uint16_t *g,
++                                                    const uint16_t *b,
++                                                    int y, int dr, int dg, int db)
++{
++    const uint16_t *base = c->yuvTable;
++
++    return base[ff_yuv2rgb_plane_index(c, r, 2, 0, y + dr)] +
++           base[ff_yuv2rgb_plane_index(c, g, 2, 1, y + dg)] +
++           base[ff_yuv2rgb_plane_index(c, b, 2, 2, y + db)];
++}
++
++static av_always_inline uint32_t ff_yuv2rgb32_pixel(const SwsInternal *c,
++                                                    const uint32_t *r,
++                                                    const uint32_t *g,
++                                                    const uint32_t *b, int y)
++{
++    const uint32_t *base = c->yuvTable;
++
++    return base[ff_yuv2rgb_plane_index(c, r, 4, 0, y)] +
++           base[ff_yuv2rgb_plane_index(c, g, 4, 1, y)] +
++           base[ff_yuv2rgb_plane_index(c, b, 4, 2, y)];
++}
++
+ //FIXME check init (where 0)
+ 
+ static_assert(offsetof(SwsInternal, redDither) + DITHER32_INT == offsetof(SwsInternal, dither32),
+diff --git a/libswscale/yuv2rgb.c b/libswscale/yuv2rgb.c
+index 042cc1cc58..22cd523f2b 100644
+--- a/libswscale/yuv2rgb.c
++++ b/libswscale/yuv2rgb.c
+@@ -928,6 +928,16 @@ av_cold int ff_yuv2rgb_c_init_tables(SwsInternal *c, const int inv_table[4],
+             y_table[i + 110 + 2*table_plane_size] = (yval >> 7)        << bbase;
+             yb += cy;
+         }
++        /* Extend each color plane with its edge value. Extreme chroma
++         * offsets may otherwise land in the uninitialized RGB4 gaps. */
++        for (i = 0; i < 110; i++) {
++            y_table[i] = y_table[110];
++            y_table[i + 2*table_plane_size] = y_table[110 + 2*table_plane_size];
++        }
++        for (i = 0; i < 37; i++)
++            y_table[i + table_plane_size] = y_table[37 + table_plane_size];
++        for (i = table_plane_size - 73; i < table_plane_size; i++)
++            y_table[i + table_plane_size] = y_table[table_plane_size - 74 + table_plane_size];
+         fill_table(c->table_rV, 1, crv, y_table + yoffs);
+         fill_table(c->table_gU, 1, cgu, y_table + yoffs +   table_plane_size);
+         fill_table(c->table_bU, 1, cbu, y_table + yoffs + 2*table_plane_size);
+@@ -947,6 +957,19 @@ av_cold int ff_yuv2rgb_c_init_tables(SwsInternal *c, const int inv_table[4],
+             y_table[i + 37 + 2*table_plane_size] = ((yval + 43) / 85) << bbase;
+             yb += cy;
+         }
++        /* Extend each color plane with its edge value to avoid uninitialized RGB8 gaps. */
++        for (i = 0; i < 16; i++) {
++            y_table[i] = y_table[16];
++            y_table[i + table_plane_size] = y_table[16 + table_plane_size];
++        }
++        for (i = table_plane_size - 22; i < table_plane_size; i++) {
++            y_table[i] = y_table[table_plane_size - 23];
++            y_table[i + table_plane_size] = y_table[table_plane_size - 23 + table_plane_size];
++        }
++        for (i = 0; i < 37; i++)
++            y_table[i + 2*table_plane_size] = y_table[37 + 2*table_plane_size];
++        y_table[table_plane_size - 1 + 2*table_plane_size] =
++            y_table[table_plane_size - 2 + 2*table_plane_size];
+         fill_table(c->table_rV, 1, crv, y_table + yoffs);
+         fill_table(c->table_gU, 1, cgu, y_table + yoffs +   table_plane_size);
+         fill_table(c->table_bU, 1, cbu, y_table + yoffs + 2*table_plane_size);
+@@ -1068,5 +1091,50 @@ av_cold int ff_yuv2rgb_c_init_tables(SwsInternal *c, const int inv_table[4],
+             av_log(c, AV_LOG_ERROR, "%ibpp not supported by yuv2rgb\n", bpp);
+         return AVERROR(EINVAL);
+     }
++
++    if (bpp != 1) {
++        int64_t rmin = INT64_MAX, gumin = INT64_MAX, gvmin = INT64_MAX;
++        int64_t bmin = INT64_MAX, rmax = INT64_MIN, gumax = INT64_MIN;
++        int64_t gvmax = INT64_MIN, bmax = INT64_MIN;
++        const int is4 = bpp == 4 || bpp == (4 | 128);
++        const int shared_plane = bpp == 24 || bpp == 48;
++        const int g_plane = shared_plane ? 0 : 1;
++        const int b_plane = shared_plane ? 0 : 2;
++        const int elemsize = (is4 || bpp == 8 || shared_plane) ? 1 :
++                             (bpp == 12 || bpp == 15 || bpp == 16) ? 2 : 4;
++        const int dither   = is4 ? 217 :
++                             bpp == 8 ? 72 :
++                             bpp == 12 ? 15 :
++                             (bpp == 15 || bpp == 16) ? 6 : 0;
++        int64_t rlo, glo, blo, rhi, ghi, bhi;
++
++        for (size_t j = 0; j < FF_ARRAY_ELEMS(c->table_rV); j++) {
++            int64_t roff = ff_yuv2rgb_table_offset(c, c->table_rV[j]);
++            int64_t guoff = ff_yuv2rgb_table_offset(c, c->table_gU[j]);
++            int64_t boff = ff_yuv2rgb_table_offset(c, c->table_bU[j]);
++            rmin  = FFMIN(rmin, roff);
++            rmax  = FFMAX(rmax, roff);
++            gumin = FFMIN(gumin, guoff);
++            gumax = FFMAX(gumax, guoff);
++            gvmin = FFMIN(gvmin, c->table_gV[j]);
++            gvmax = FFMAX(gvmax, c->table_gV[j]);
++            bmin  = FFMIN(bmin, boff);
++            bmax  = FFMAX(bmax, boff);
++        }
++
++        /* A luma value in this interval is safe for every chroma table
++         * pointer and every dither value, so the output loop can use the
++         * original direct lookups on ordinary pixels. */
++        rlo = -rmin / elemsize;
++        glo = g_plane * table_plane_size - (gumin + gvmin) / elemsize;
++        blo = b_plane * table_plane_size - bmin / elemsize;
++        rhi = table_plane_size - 1 - rmax / elemsize;
++        ghi = (g_plane + 1) * table_plane_size - 1 - (gumax + gvmax) / elemsize;
++        bhi = (b_plane + 1) * table_plane_size - 1 - bmax / elemsize;
++        c->yuv2rgb_safe_min = FFMAX(FFMAX(rlo, glo), blo);
++        c->yuv2rgb_safe_max = FFMIN(FFMIN(rhi, ghi), bhi) - dither;
++        c->yuv2rgb_all_safe = c->yuv2rgb_safe_min <= -YUVRGB_TABLE_LUMA_HEADROOM &&
++                              c->yuv2rgb_safe_max >= 255 + YUVRGB_TABLE_LUMA_HEADROOM;
++    }
+     return 0;
+ }
