@@ -66,11 +66,21 @@ gnutls_group = [
 
 codec_group = [
     Package(
-        name="bwlame",
-        source_url="https://github.com/basswood-io/bwlame/archive/refs/tags/v4.1.0.tar.gz",
-        source_filename="bwlame-4.1.0.tar.gz",
-        sha256="f07647a8db7cf511cb6a82e69483bc3c1ad87355995a74193801029c368cb45c",
-        build_system="make",
+        name="flame",
+        source_url="https://github.com/marcoarment/flame/archive/7f495df1fab3872e51bdd28ddcdc6dec3a5777c1.tar.gz",
+        source_filename="flame-7f495df1fab3872e51bdd28ddcdc6dec3a5777c1.tar.gz",
+        sha256="be0de4cff71666666e4df2d29e91703ab1d00deb17023bbd2901c9b232648edd",
+        source_dir="lame",
+        # Static and position-independent: libmp3lame is linked into the
+        # shared libavcodec. FFmpeg only encodes with it, and the frontend
+        # fails to build on Windows.
+        build_arguments=[
+            "--disable-shared",
+            "--enable-static",
+            "--with-pic",
+            "--disable-decoder",
+            "--disable-frontend",
+        ],
     ),
     Package(
         name="opus",
