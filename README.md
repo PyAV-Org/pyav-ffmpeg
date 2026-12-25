@@ -13,7 +13,7 @@ Features
 
 Currently FFmpeg 9.1 is built with the following packages enabled for all platforms:
 
-- [bwlame](https://github.com/basswood-io/bwlame) 4.1.0
+- [flame](https://github.com/marcoarment/flame) 7f495df1fab3872e51bdd28ddcdc6dec3a5777c1
 - opus 1.6.1
 - dav1d 1.5.5
 - libsvtav1 4.3.0

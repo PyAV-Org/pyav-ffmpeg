@@ -132,7 +132,7 @@ def is_shipped(arcname: str) -> bool:
 
     Consumers link only against FFmpeg's shared libraries, so the tarball keeps
     FFmpeg's headers and the shared libraries they need at runtime. Static
-    archives are dropped: they are either linked into FFmpeg already (bwlame,
+    archives are dropped: they are either linked into FFmpeg already (flame,
     libass) or duplicate a shipped shared library (x265, vmaf).
     """
     parts = arcname.replace(os.sep, "/").split("/")
