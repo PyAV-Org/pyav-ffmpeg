@@ -90,8 +90,8 @@ codec_group = [
     ),
     Package(
         name="dav1d",
-        source_url="https://code.videolan.org/videolan/dav1d/-/archive/1.5.5/dav1d-1.5.5.tar.bz2",
-        sha256="afc5378daba30eafd11d7b4f0ec863270d7b175f38393a2e1e0ff76f3a45c8b9",
+        source_url="https://code.videolan.org/videolan/dav1d/-/archive/1.6.0/dav1d-1.6.0.tar.bz2",
+        sha256="5df52713ac44bb3465aa423ff6000974a783ff09d6b0bff4099488ea30bdc061",
         requires=["nasm"],
         build_system="meson",
         build_arguments=["-Denable_tests=false"],
@@ -255,8 +255,8 @@ amfheaders_package = Package(
 
 libvpl_package = Package(
     name="libvpl",
-    source_url="https://github.com/intel/libvpl/archive/refs/tags/v2.17.0.tar.gz",
-    sha256="4de3e2faf1e8307fb282e4a43f443191810f6a6b0a484fffa7995ba1c814c6ec",
+    source_url="https://github.com/intel/libvpl/archive/refs/tags/v2.18.0.tar.gz",
+    sha256="94c7cec85c81564f5d3c2f0226dfd74c72cdcc35ab881a4b143d27ec6c2028be",
     build_system="cmake",
     build_arguments=[
         "-DINSTALL_LIB=ON",

@@ -15,7 +15,7 @@ Currently FFmpeg 9.1 is built with the following packages enabled for all platfo
 
 - [flame](https://github.com/marcoarment/flame) 7f495df1fab3872e51bdd28ddcdc6dec3a5777c1
 - opus 1.6.1
-- dav1d 1.5.5
+- dav1d 1.6.0
 - libsvtav1 4.3.0
 - vpx 1.17.0
 - webp 1.6.0
